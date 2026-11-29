@@ -1,8 +1,22 @@
-# OAuth 2.0 Setup (User-Scoped Login)
+# OAuth 2.0 Setup & Instance Discovery
 
-Use when the user asks to configure OAuth 2.0 login for `snow-cli` / `snow-cli-ro`, connect to an SSO/MFA instance without Basic auth, reuse the OOB **ServiceNow SDK** OAuth record (copy/paste code from a separate browser window), or create a custom ServiceNow OAuth Application Registry record with a localhost callback.
+Use when connecting to an unconfigured ServiceNow instance, checking saved `now-sdk` aliases, or configuring OAuth 2.0 login for `snow-cli` / `snow-cli-ro` (OOB **ServiceNow SDK** `--sdk-oauth` code paste, or a custom OAuth app with localhost callback).
 
-**Agent safety rule:** Do **not** run `profile add/edit/default` or `auth login` unless the user explicitly asks. For interactive browser login, give the user the exact command to run in their own terminal — never ask the user to paste an authorization code, password, or client secret into chat.
+**Agent safety rule:** Do **not** run `profile add/edit/default`, `profile sdk import`, or `auth login` unless the user explicitly asks. Never ask the user to paste an authorization code, password, or client secret into chat — give them the exact command for their own terminal. Do **not** probe the instance login page with a browser or run `snu check-connection` unless the user asks for SN-Utils.
+
+## 0. Check existing profiles & `now-sdk` aliases first
+
+Before proposing new auth setup, run these read-only local checks:
+
+```bash
+snow-cli-ro profile find --instance <instance>
+snow-cli-ro profile list
+snow-cli-ro profile sdk list
+```
+
+- If `profile sdk list` shows a matching alias with `"supported": true` (`auth_type: "basic"`), ask the user before importing it: `snow-cli-ro profile sdk import --alias <alias>`.
+- OAuth `now-sdk` aliases appear in `profile sdk list` with `"supported": false` and cannot be imported directly — set up **Option A (`--sdk-oauth`)** below instead.
+- If no profile or importable alias exists, propose **Option A (`--sdk-oauth`)** first rather than Basic auth (works with SSO/MFA, avoids passwords, needs no admin setup).
 
 ## 1. Choose the OAuth flow
 

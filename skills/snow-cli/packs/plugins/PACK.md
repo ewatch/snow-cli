@@ -13,11 +13,16 @@ snow-cli-ro auth status --verify
 # 2. Check installed/known plugins and Store apps matching a keyword
 snow-cli-ro scope list <search> --kind plugin --kind store-app
 
-# 3. Check a platform plugin in v_plugin — the primary lookup; readable by admin over the Table API
+# 3. Check platform plugins in v_plugin — the primary lookup; readable by admin over the Table API
 #    (active is a string: active | inactive | upgradable)
 snow-cli-ro table list v_plugin \
   --query 'id=<plugin_id>' \
   --fields id,name,active,version,available_version,scope --limit 5
+
+#    For a plugin family, use ID/scope prefixes (avoid loose `idLIKEhr`/`nameLIKEhr` which hits chrome/threshold)
+snow-cli-ro table list v_plugin \
+  --query 'idSTARTSWITHcom.sn_hr_^ORidSTARTSWITHsn_hr_^active=inactive' \
+  --fields id,name,active,version,scope --limit 100
 
 # 4. Optional: persisted plugin rows. sys_plugins, sys_store_app and sys_upgrade_history_log often return
 #    ACL_DENIED (403) over the Table API even for admin. If so, rely on v_plugin / `scope list`, or check with
@@ -72,9 +77,15 @@ snow-cli api post /api/sn_cicd/app/batch/rollback/<rollback_id> --data '{}'
 Do not assume installation succeeded when `POST` returns (`status: "0"` / `Pending`), and do not rely solely on `v_plugin.active` or `sys_plugins.install_date` while background steps are still running.
 
 ```bash
-# 1. Poll CI/CD progress until status is terminal ("0" Pending, "1" Running, "2" Successful, "3" Failed, "4" Canceled)
+# 1. Poll CI/CD progress until terminal ("0" Pending, "1" Running, "2" Successful, "3" Failed, "4" Canceled)
+#    In zsh polling loops, avoid `$status` (read-only built-in); use e.g. `$cicd_status`.
 snow-cli-ro api get /api/sn_cicd/progress/<progress_id>
 snow-cli-ro api get /api/sn_cicd/app/batch/results/<result_id>
+
+#    Cross-check actual plugin activation state in v_plugin after batch completion
+snow-cli-ro table list v_plugin \
+  --query 'idIN<plugin_id_1>,<plugin_id_2>' \
+  --fields id,name,active,version --limit 100
 
 # 2. Inspect Execution Trackers (CI/CD, batch installs, GlideMultiPluginManagerWorker)
 snow-cli-ro table list sys_execution_tracker \
@@ -123,3 +134,6 @@ snow-cli script run --scope global --code 'var w = new GlideMultiPluginManagerWo
 - **Entitlements & PDIs:** Paid/entitled Store apps and restricted plugins require instance entitlement and Store sync; on Personal Developer Instances (PDIs), many plugins must be activated from the ServiceNow Developer Portal rather than in-instance APIs, and `v_plugin` frequently returns HTTP 500 over the Table API.
 - **Upgrade windows & queueing:** CI/CD installs use the Application Operations Queue and pause during scheduled upgrade windows (default 2 hours before upgrade); a pending queued job (`state=0`) can be canceled in `sys_execution_tracker` before it starts running.
 - **Do not run parallel `GlidePluginManagerWorker` jobs:** Use `/api/sn_cicd/app/batch/install` or `GlideMultiPluginManagerWorker` when installing multiple plugins so dependencies resolve cleanly without lock contention.
+- **Batch `Failed` at ~98% with transitive Store dependencies:** A missing/unentitled transitive Store app (e.g. `sn_app_shn`) can mark the batch `Failed` with `batch_items` still `Ready` even though every requested platform plugin activated. Always verify requested IDs in `v_plugin` (`idIN...`) and inspect `batch/results/<result_id>` before retrying.
+- **Verifying demo data:** Plugin XML/demo loads largely bypass `sys_audit` and preserve original XML `sys_created_on` dates (often years old). Do not rely on `sys_audit` or `sys_created_on>=today`; compare `table stats` before/after or query the target domain tables and `sys_plugin_log` directly.
+- **Switch to domain packs after install:** After activating a vertical suite (HRSD, CSM, SecOps, CMDB, etc.), read its `packs/<domain>/PACK.md` before inspecting its tables.
