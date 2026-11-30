@@ -1291,6 +1291,27 @@ fn detect_path_binary_warnings(
         (None, None) => {}
     }
 
+    if let Some(exe) = current_exe {
+        let exe_name = exe.file_name().and_then(|n| n.to_str());
+        let exe_canon = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+        let own_hit = if exe_name == Some(CLI_BINARY_NAME) {
+            Some(("snow-cli", cli_hits.first()))
+        } else if exe_name == Some(RO_BINARY_NAME) {
+            Some(("snow-cli-ro", ro_hits.first()))
+        } else {
+            None
+        };
+        if let Some((label, Some((path_raw, path_canon)))) = own_hit
+            && &exe_canon != path_canon
+        {
+            warnings.push(format!(
+                "Running {label} ({}) differs from {label} on PATH ({}); one may be an older install using a different credential store. Invoke the binary on PATH or remove stale copies.",
+                exe.display(),
+                path_raw.display()
+            ));
+        }
+    }
+
     for (label, hits) in [("snow-cli", &cli_hits), ("snow-cli-ro", &ro_hits)] {
         if hits.len() > 1 {
             let paths = hits
@@ -1805,6 +1826,21 @@ mod tests {
                 Some(clean_path.as_os_str())
             )
             .is_empty()
+        );
+
+        // Explicitly invoking a stale binary outside PATH while PATH itself has a clean pair -> warns.
+        let other_bin = temp.path().join("other/bin");
+        std::fs::create_dir_all(&other_bin).unwrap();
+        make_exec(&other_bin.join(RO_BINARY_NAME));
+        let explicit_stale_warnings = detect_path_binary_warnings(
+            Some(&other_bin.join(RO_BINARY_NAME)),
+            Some(clean_path.as_os_str()),
+        );
+        assert!(
+            explicit_stale_warnings
+                .iter()
+                .any(|w| w.contains("differs from snow-cli-ro on PATH")),
+            "{explicit_stale_warnings:?}"
         );
 
         // Stale ~/.local/bin/snow-cli shadowing Homebrew snow-cli while snow-cli-ro comes from Homebrew.

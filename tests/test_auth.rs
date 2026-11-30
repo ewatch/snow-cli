@@ -248,6 +248,7 @@ async fn test_auth_status_verify_tolerates_unreadable_build_properties() {
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .env("PATH", "")
         .args(["--instance", &server.uri(), "auth", "status", "--verify"])
         .assert()
         .success()

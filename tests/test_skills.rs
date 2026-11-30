@@ -1117,8 +1117,12 @@ fn skill_install_warns_on_manifest_version_skew_and_is_silent_when_matching() {
         .as_array()
         .expect("warnings array should be present on version skew");
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].as_str().unwrap().contains("99.0.0"));
-    assert!(warnings[0].as_str().unwrap().contains("--bundled"));
+    let warning = warnings[0].as_str().unwrap();
+    assert!(warning.contains("99.0.0"), "{warning}");
+    assert!(
+        warning.contains("--bundled --target-dir"),
+        "version-skew advice should include destination flags: {warning}"
+    );
 
     // Bundled install matches CARGO_PKG_VERSION -> no warnings field.
     let bundled_target = temp.path().join("bundled-target");

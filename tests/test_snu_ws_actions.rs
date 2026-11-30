@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
@@ -418,19 +421,30 @@ fn run_check_connection_with_fake_broker(
     args: &[&str],
     browser_connected: bool,
     verify_token_valid: Option<bool>,
-    expected_requests: usize,
 ) -> (Output, Vec<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let addr_str = addr.to_string();
     let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_server = Arc::clone(&stop);
     let server = thread::spawn(move || {
-        for _ in 0..expected_requests {
+        loop {
             let (mut stream, _) = listener.accept().unwrap();
+            if stop_server.load(Ordering::SeqCst) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
+            let bytes = BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
+            if bytes == 0 {
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
+                continue;
+            }
             let request: Value = serde_json::from_str(&line).unwrap();
             let response = match request["kind"].as_str().unwrap() {
                 "ping" | "send_banner" => json!({ "ok": true }),
@@ -460,6 +474,8 @@ fn run_check_connection_with_fake_broker(
         .args(args)
         .output()
         .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
     server.join().unwrap();
     let requests = rx.try_iter().collect();
     (output, requests)
@@ -473,10 +489,9 @@ fn snu_check_connection_disconnected_fast_fails_and_exits_nonzero_with_verify() 
         &["snu", "check-connection", "--verify", "--timeout-secs", "2"],
         false,
         None,
-        2,
     );
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(4),
         "disconnected check-connection --verify should fast-fail"
     );
     assert_eq!(output.status.code(), Some(1));
@@ -497,9 +512,13 @@ fn snu_check_connection_disconnected_fast_fails_and_exits_nonzero_with_verify() 
 
     // Without --verify, check-connection still reports connected: false and exits 0.
     let (plain_output, plain_requests) =
-        run_check_connection_with_fake_broker(&["snu", "check-connection"], false, None, 2);
+        run_check_connection_with_fake_broker(&["snu", "check-connection"], false, None);
     assert!(plain_output.status.success());
-    assert_eq!(plain_requests.len(), 2);
+    let plain_kinds: Vec<&str> = plain_requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(plain_kinds, ["ping", "status"]);
     let plain_stdout: Value = serde_json::from_slice(&plain_output.stdout).unwrap();
     assert_eq!(plain_stdout["connected"], false);
     assert_eq!(plain_stdout["browser_connected"], false);
@@ -507,26 +526,42 @@ fn snu_check_connection_disconnected_fast_fails_and_exits_nonzero_with_verify() 
 
 #[test]
 fn snu_check_connection_verify_exits_based_on_token_validity() {
+    let expected_verify_kinds = [
+        "ping",
+        "status",
+        "send_banner",
+        "verify_session",
+        "refresh_capabilities",
+        "status",
+    ];
+
     // Connected + valid token -> exit 0.
-    // Request sequence: ping, status, send_banner, verify_session, refresh_capabilities, status.
-    let (ok_output, _) = run_check_connection_with_fake_broker(
+    let (ok_output, ok_requests) = run_check_connection_with_fake_broker(
         &["snu", "check-connection", "--verify"],
         true,
         Some(true),
-        6,
     );
+    let ok_kinds: Vec<&str> = ok_requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(ok_kinds, expected_verify_kinds);
     let ok_stdout = successful_json(ok_output);
     assert_eq!(ok_stdout["connected"], true);
     assert_eq!(ok_stdout["browser_connected"], true);
     assert_eq!(ok_stdout["token_valid"], true);
 
     // Connected + stale token -> prints JSON snapshot and exits 1 with SNU_VERIFY_FAILED.
-    let (stale_output, _) = run_check_connection_with_fake_broker(
+    let (stale_output, stale_requests) = run_check_connection_with_fake_broker(
         &["snu", "check-connection", "--verify"],
         true,
         Some(false),
-        6,
     );
+    let stale_kinds: Vec<&str> = stale_requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(stale_kinds, expected_verify_kinds);
     assert_eq!(stale_output.status.code(), Some(1));
     let stale_stdout: Value = serde_json::from_slice(&stale_output.stdout).unwrap();
     assert_eq!(stale_stdout["connected"], true);

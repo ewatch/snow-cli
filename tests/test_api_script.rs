@@ -374,6 +374,20 @@ async fn test_api_poll_cicd_preset_succeeds_after_transitions_in_read_only_binar
     assert_eq!(stdout["result"]["status"], "2");
     assert_eq!(stdout["result"]["percent_complete"], 100);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    // Redirected stderr must receive progress updates on every value change, including terminal.
+    let stderr_str = std::str::from_utf8(&assert.get_output().stderr).unwrap();
+    let progress_values: Vec<String> = stderr_str
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|v| {
+            v.get("progress")
+                .and_then(|p| p.get("value"))
+                .and_then(|val| val.as_str())
+                .map(String::from)
+        })
+        .collect();
+    assert_eq!(progress_values, vec!["0", "50", "100"]);
 }
 
 #[tokio::test]
@@ -460,6 +474,47 @@ async fn test_api_poll_timeout_exits_1_poll_timeout() {
         .stderr(predicate::str::contains("\"code\":\"POLL_TIMEOUT\""))
         .stderr(predicate::str::contains("\"class\":\"command\""))
         .stderr(predicate::str::contains("\"retry\":\"safe_reads_only\""));
+
+    assert!(assert.get_output().stdout.is_empty());
+}
+
+#[tokio::test]
+async fn test_api_poll_delayed_terminal_response_past_deadline_exits_1_poll_timeout() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job-delayed-terminal"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(1500))
+                .set_body_json(
+                    serde_json::json!({"result": {"status": "2", "percent_complete": 100}}),
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job-delayed-terminal",
+            "--until",
+            "result.status=2",
+            "--interval-secs",
+            "1",
+            "--max-wait-secs",
+            "1",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("\"code\":\"POLL_TIMEOUT\""));
 
     assert!(assert.get_output().stdout.is_empty());
 }

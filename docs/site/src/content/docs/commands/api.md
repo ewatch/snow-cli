@@ -67,7 +67,7 @@ Options:
 - `--preset cicd`: expands to `--until result.status=2,3,4 --fail-on result.status=3,4 --progress-field result.percent_complete` (explicit flags override preset defaults)
 - `--interval-secs <n>`: seconds between polls (default `5`, minimum `1`)
 - `--max-wait-secs <n>`: total wait budget in seconds before exiting `1` with `POLL_TIMEOUT` (default `600`, minimum `1`; distinct from per-request `--timeout-secs`)
-- `--progress-field <field>`: optional dotted JSON field reported on stderr/spinner whenever its value changes
+- `--progress-field <field>`: optional dotted JSON field reported on stderr whenever its value changes (updates the interactive spinner on a TTY, or prints `{"progress":{"attempt", "field", "value"}}` JSON lines when stderr is redirected)
 - `-H, --header 'Key: Value'`: custom headers (repeatable)
 
 ## `api post <path>`

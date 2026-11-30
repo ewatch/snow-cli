@@ -324,26 +324,58 @@ async fn handle_poll(
     );
 
     let spinner = SnowflakeSpinner::start(format!("Polling {}...", args.path));
-    let start = tokio::time::Instant::now();
     let max_wait = Duration::from_secs(config.max_wait_secs);
+    let deadline = tokio::time::Instant::now() + max_wait;
     let interval = Duration::from_secs(config.interval_secs);
 
     let mut attempt: u64 = 0;
     let mut last_progress: Option<String> = None;
-    let mut final_attempt = false;
 
     loop {
+        if tokio::time::Instant::now() >= deadline {
+            drop(spinner);
+            return Err(PollError::Timeout {
+                max_wait_secs: config.max_wait_secs,
+                attempts: attempt,
+            }
+            .into());
+        }
+
         attempt += 1;
-        let response = if extra_headers.is_empty() {
-            client.get(&args.path).await?
-        } else {
-            client
-                .request_with_headers(Method::GET, &args.path, None, &[], &extra_headers)
-                .await?
+        let fetch = async {
+            let response = if extra_headers.is_empty() {
+                client.get(&args.path).await?
+            } else {
+                client
+                    .request_with_headers(Method::GET, &args.path, None, &[], &extra_headers)
+                    .await?
+            };
+            let status = response.status();
+            let body = response.text().await?;
+            Ok::<_, anyhow::Error>((status, body))
         };
 
-        let status = response.status();
-        let body = response.text().await?;
+        let (status, body) = match tokio::time::timeout_at(deadline, fetch).await {
+            Ok(result) => result?,
+            Err(_) => {
+                drop(spinner);
+                return Err(PollError::Timeout {
+                    max_wait_secs: config.max_wait_secs,
+                    attempts: attempt,
+                }
+                .into());
+            }
+        };
+
+        if tokio::time::Instant::now() >= deadline {
+            drop(spinner);
+            return Err(PollError::Timeout {
+                max_wait_secs: config.max_wait_secs,
+                attempts: attempt,
+            }
+            .into());
+        }
+
         tracing::debug!(
             attempt,
             status,
@@ -353,6 +385,33 @@ async fn handle_poll(
 
         let json: Value = serde_json::from_str(&body)
             .map_err(|_| crate::client::error::TransportError::InvalidResponse)?;
+
+        if let Some(progress_field) = &config.progress_field
+            && let Some(progress_value) = progress_field.extract_scalar(&json)
+            && last_progress.as_deref() != Some(progress_value.as_str())
+        {
+            tracing::info!(
+                attempt,
+                field = %progress_field.raw,
+                value = %progress_value,
+                "Poll progress"
+            );
+            if spinner.is_active() {
+                spinner.set_message(format!(
+                    "Polling {} ({}={})",
+                    args.path, progress_field.raw, progress_value
+                ));
+            } else if let Ok(line) = serde_json::to_string(&serde_json::json!({
+                "progress": {
+                    "attempt": attempt,
+                    "field": progress_field.raw,
+                    "value": progress_value,
+                }
+            })) {
+                eprintln!("{line}");
+            }
+            last_progress = Some(progress_value);
+        }
 
         if let Some(fail_on) = &config.fail_on
             && let Some(matched) = fail_on.matched_value(&json)
@@ -378,25 +437,9 @@ async fn handle_poll(
             return Ok(());
         }
 
-        if let Some(progress_field) = &config.progress_field
-            && let Some(progress_value) = progress_field.extract_scalar(&json)
-            && last_progress.as_deref() != Some(progress_value.as_str())
-        {
-            tracing::info!(
-                attempt,
-                field = %progress_field.raw,
-                value = %progress_value,
-                "Poll progress"
-            );
-            spinner.set_message(format!(
-                "Polling {} ({}={})",
-                args.path, progress_field.raw, progress_value
-            ));
-            last_progress = Some(progress_value);
-        }
-
-        let elapsed = start.elapsed();
-        if final_attempt || elapsed >= max_wait {
+        let now = tokio::time::Instant::now();
+        let next_attempt_at = now + interval;
+        if next_attempt_at >= deadline {
             drop(spinner);
             return Err(PollError::Timeout {
                 max_wait_secs: config.max_wait_secs,
@@ -405,13 +448,7 @@ async fn handle_poll(
             .into());
         }
 
-        let remaining = max_wait.saturating_sub(elapsed);
-        if remaining <= interval {
-            tokio::time::sleep(remaining).await;
-            final_attempt = true;
-        } else {
-            tokio::time::sleep(interval).await;
-        }
+        tokio::time::sleep_until(next_attempt_at).await;
     }
 }
 

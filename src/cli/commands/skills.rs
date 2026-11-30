@@ -342,9 +342,11 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
     }
 
     let mut warnings = Vec::new();
+    let bundled_command = bundled_install_command(&options);
     if let Some(warning) = version_skew_warning(
         bundle.manifest.version.as_deref(),
         env!("CARGO_PKG_VERSION"),
+        &bundled_command,
     ) {
         tracing::warn!(
             manifest_version = bundle.manifest.version.as_deref().unwrap_or(""),
@@ -1047,7 +1049,54 @@ fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn version_skew_warning(manifest_version: Option<&str>, cli_version: &str) -> Option<String> {
+fn skill_target_flag_value(target: &SkillTarget) -> &'static str {
+    match target {
+        SkillTarget::Codex => "codex",
+        SkillTarget::Claude => "claude",
+        SkillTarget::Agents => "agents",
+        SkillTarget::Opencode => "opencode",
+    }
+}
+
+fn format_cli_arg(value: &str) -> String {
+    if value.chars().any(char::is_whitespace) {
+        format!("\"{}\"", value.replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn bundled_install_command(options: &InstallOptions) -> String {
+    let mut parts = vec!["snow-cli skill install --bundled".to_string()];
+    if let Some(target) = &options.target {
+        parts.push(format!("--target {}", skill_target_flag_value(target)));
+    } else if let Some(target_dir) = &options.target_dir {
+        parts.push(format!(
+            "--target-dir {}",
+            format_cli_arg(&target_dir.to_string_lossy())
+        ));
+    }
+    if let Some(name) = &options.name {
+        parts.push(format!("--name {}", format_cli_arg(name)));
+    }
+    if options.all_packs {
+        parts.push("--all-packs".to_string());
+    } else {
+        for pack in &options.packs {
+            parts.push(format!("--pack {}", format_cli_arg(pack)));
+        }
+    }
+    if options.force {
+        parts.push("--force".to_string());
+    }
+    parts.join(" ")
+}
+
+fn version_skew_warning(
+    manifest_version: Option<&str>,
+    cli_version: &str,
+    bundled_command: &str,
+) -> Option<String> {
     let manifest_version = manifest_version?.trim();
     if manifest_version.is_empty() || manifest_version == cli_version {
         return None;
@@ -1058,13 +1107,13 @@ fn version_skew_warning(manifest_version: Option<&str>, cli_version: &str) -> Op
         parse_semver_triple(cli_version),
     ) {
         (Some(manifest_triple), Some(cli_triple)) if manifest_triple > cli_triple => Some(format!(
-            "Skill bundle version {manifest_version} is newer than this snow-cli binary ({cli_version}); some documented commands or flags may not be available. Upgrade snow-cli or install the matching bundle with `snow-cli skill install --bundled`."
+            "Skill bundle version {manifest_version} is newer than this snow-cli binary ({cli_version}); some documented commands or flags may not be available. Upgrade snow-cli or install the matching bundle with `{bundled_command}`."
         )),
         (Some(manifest_triple), Some(cli_triple)) if manifest_triple < cli_triple => Some(format!(
-            "Skill bundle version {manifest_version} is older than this snow-cli binary ({cli_version}); consider installing the matching bundle with `snow-cli skill install --bundled`."
+            "Skill bundle version {manifest_version} is older than this snow-cli binary ({cli_version}); consider installing the matching bundle with `{bundled_command}`."
         )),
         _ => Some(format!(
-            "Skill bundle version {manifest_version} differs from this snow-cli binary ({cli_version}); consider installing the matching bundle with `snow-cli skill install --bundled`."
+            "Skill bundle version {manifest_version} differs from this snow-cli binary ({cli_version}); consider installing the matching bundle with `{bundled_command}`."
         )),
     }
 }
@@ -1148,33 +1197,58 @@ mod tests {
 
     #[test]
     fn opencode_target_root_uses_xdg_config_home_or_home_dot_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let xdg = temp.path().join("custom-xdg");
+        let home = temp.path().join("home");
+
         let with_xdg = target_root_with_env(&SkillTarget::Opencode, |name| match name {
-            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("/tmp/custom-xdg")),
-            "HOME" => Some(std::ffi::OsString::from("/tmp/home")),
+            "XDG_CONFIG_HOME" => Some(xdg.as_os_str().to_os_string()),
+            "HOME" => Some(home.as_os_str().to_os_string()),
             _ => None,
         })
         .unwrap();
-        assert_eq!(with_xdg, PathBuf::from("/tmp/custom-xdg/opencode/skills"));
+        assert_eq!(with_xdg, xdg.join("opencode").join("skills"));
 
         let fallback = target_root_with_env(&SkillTarget::Opencode, |name| match name {
             "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("relative/ignored")),
-            "HOME" => Some(std::ffi::OsString::from("/tmp/home")),
+            "HOME" => Some(home.as_os_str().to_os_string()),
             _ => None,
         })
         .unwrap();
-        assert_eq!(fallback, PathBuf::from("/tmp/home/.config/opencode/skills"));
+        assert_eq!(
+            fallback,
+            home.join(".config").join("opencode").join("skills")
+        );
     }
 
     #[test]
     fn version_skew_warning_detects_newer_older_and_matching_versions() {
-        assert!(version_skew_warning(None, "0.12.0").is_none());
-        assert!(version_skew_warning(Some("0.12.0"), "0.12.0").is_none());
+        let cmd = "snow-cli skill install --bundled --target opencode --all-packs";
+        assert!(version_skew_warning(None, "0.12.0", cmd).is_none());
+        assert!(version_skew_warning(Some("0.12.0"), "0.12.0", cmd).is_none());
 
-        let newer = version_skew_warning(Some("99.0.0"), "0.12.0").unwrap();
+        let newer = version_skew_warning(Some("99.0.0"), "0.12.0", cmd).unwrap();
         assert!(newer.contains("newer"), "{newer}");
-        assert!(newer.contains("--bundled"), "{newer}");
+        assert!(newer.contains(cmd), "{newer}");
 
-        let older = version_skew_warning(Some("0.8.0"), "0.12.0").unwrap();
+        let older = version_skew_warning(Some("0.8.0"), "0.12.0", cmd).unwrap();
         assert!(older.contains("older"), "{older}");
+        assert!(older.contains(cmd), "{older}");
+
+        let built = bundled_install_command(&InstallOptions {
+            source: Some("./skills/snow-cli".to_string()),
+            bundled: false,
+            dry_run: false,
+            force: true,
+            target_dir: None,
+            target: Some(SkillTarget::Opencode),
+            name: Some("custom-name".to_string()),
+            packs: vec!["itsm".to_string(), "hrsd".to_string()],
+            all_packs: false,
+        });
+        assert_eq!(
+            built,
+            "snow-cli skill install --bundled --target opencode --name custom-name --pack itsm --pack hrsd --force"
+        );
     }
 }
