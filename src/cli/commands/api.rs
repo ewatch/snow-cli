@@ -1,7 +1,5 @@
-use std::io::IsTerminal;
-
 use crate::cli::args::{ApiArgs, ApiCommands, OutputFormat};
-use crate::cli::io::{DEFAULT_MAX_STDIN_BYTES, read_to_string_limited};
+use crate::cli::io::read_data_arg;
 use crate::cli::output;
 use crate::models::validation::ValidationError;
 use http::Method;
@@ -107,39 +105,19 @@ fn parse_headers(headers: &[String]) -> anyhow::Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// Read data from `--data` flag or stdin (same pattern as table commands).
+/// Read request body from `--data` (inline, `@<file>`, or `-`) or piped stdin.
 fn read_data(data: Option<String>, command_hint: &str) -> anyhow::Result<String> {
-    let stdin = std::io::stdin();
-    read_data_from(data, stdin.lock(), stdin.is_terminal(), command_hint)
+    read_data_arg(data, "API request body", command_hint)
 }
 
+#[cfg(test)]
 fn read_data_from<R: std::io::Read>(
     data: Option<String>,
     reader: R,
     is_tty: bool,
     command_hint: &str,
 ) -> anyhow::Result<String> {
-    if let Some(d) = data {
-        return Ok(d);
-    }
-
-    if is_tty {
-        return Err(ValidationError::new(format!(
-            "No data provided. Use --data or pipe a request body to snow-cli {command_hint}."
-        ))
-        .into());
-    }
-
-    let buf = read_to_string_limited(reader, DEFAULT_MAX_STDIN_BYTES, "API stdin body")?;
-
-    if buf.trim().is_empty() {
-        return Err(ValidationError::new(format!(
-            "No data received from stdin. Pipe a non-empty body to snow-cli {command_hint}."
-        ))
-        .into());
-    }
-
-    Ok(buf)
+    crate::cli::io::read_data_arg_from(data, reader, is_tty, "API request body", command_hint)
 }
 
 /// Print the raw HTTP response body to stdout.

@@ -44,12 +44,20 @@ pub(super) async fn connect_and_wait_for_fresh_session(
     Ok((bridge, instance))
 }
 
+const SNU_NOT_CONNECTED_MESSAGE: &str = "SN-Utils browser helper tab is not connected. Open the SN-Utils ScriptSync helper tab in your browser and run /token in a ServiceNow tab.";
+const SNU_STALE_TOKEN_MESSAGE: &str =
+    "ServiceNow rejected the cached session token. Run /token in a ServiceNow tab to refresh it.";
+
 /// Report bridge/browser connectivity without hanging on the legacy
 /// `{"command":"check_connection"}` payload, which the current SN-Utils
-/// ScriptSync helper never answers. Instead we (1) ensure the broker is running,
-/// (2) probe the helper tab with a live banner round-trip over the WebSocket —
-/// which requires no `/token` and proves the tab is responsive — and (3) fold in
-/// the broker's own session bookkeeping.
+/// ScriptSync helper never answers. Instead we (1) ensure the broker is running
+/// and inspect its live status, (2) only probe the helper tab and refresh
+/// capabilities when a helper tab is actually connected (avoiding a 20s wait
+/// when disconnected), and (3) fold in the broker's session bookkeeping.
+///
+/// With `--verify`, the JSON snapshot is still printed to stdout, and the
+/// command exits non-zero if the helper tab is disconnected or session
+/// verification fails (matching `auth status --verify`).
 pub(super) async fn handle_check_connection(
     timeout_secs: u64,
     verify: bool,
@@ -57,41 +65,57 @@ pub(super) async fn handle_check_connection(
     output_format: &OutputFormat,
 ) -> anyhow::Result<()> {
     let bridge = BrokerBridge::connect_or_spawn().await?;
-    // A successful banner send means the helper tab is connected and the socket
-    // accepts writes. Failure (e.g. no helper tab within the connect timeout) is
-    // reported as `connected: false` rather than propagated, so `check-connection`
-    // always returns a useful snapshot instead of erroring out.
-    let browser_responsive = bridge
-        .send_banner(
-            "snow-cli check-connection: SN-Utils bridge is responsive.",
-            timeout_secs,
-        )
-        .await
-        .is_ok();
-    // `--verify` proves (or disproves) the cached g_ck against ServiceNow with a
-    // cheap probe query. Verification failure is reported in the snapshot, not
-    // propagated, so the connectivity half of the output always arrives.
-    let verification = if verify {
-        Some(
-            bridge
-                .verify_session(timeout_secs, target_origin.clone())
-                .await,
-        )
-    } else {
-        None
-    };
-    let capability_error = bridge
-        .refresh_helper_capabilities(timeout_secs)
-        .await
-        .err()
-        .map(|error| error.to_string());
-    let status = crate::snu::broker::broker_status().await?;
+    let initial_status = bridge.status().await?;
+
+    let (browser_responsive, verification, capability_error, status) =
+        if initial_status.browser_connected {
+            let banner_ok = bridge
+                .send_banner(
+                    "snow-cli check-connection: SN-Utils bridge is responsive.",
+                    timeout_secs,
+                )
+                .await
+                .is_ok();
+            // `--verify` proves (or disproves) the cached g_ck against ServiceNow with a
+            // cheap probe query. Verification failure is recorded in the snapshot first so
+            // the full diagnostic payload always arrives on stdout before returning Err.
+            let verification = if verify {
+                Some(
+                    bridge
+                        .verify_session(timeout_secs, target_origin.clone())
+                        .await,
+                )
+            } else {
+                None
+            };
+            let capability_error = bridge
+                .refresh_helper_capabilities(timeout_secs)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let refreshed_status = bridge.status().await?;
+            (
+                refreshed_status.browser_connected && banner_ok,
+                verification,
+                capability_error,
+                refreshed_status,
+            )
+        } else {
+            let verification = verify.then(|| Err(anyhow!(SNU_NOT_CONNECTED_MESSAGE)));
+            (false, verification, None, initial_status)
+        };
+
     let selected_origin = target_origin.or_else(|| {
         status
             .latest_instance_url
             .as_deref()
             .and_then(crate::snu::protocol::normalize_origin)
     });
+    let verify_failure = if verify {
+        check_connection_verify_error(&status, verification.as_ref())
+    } else {
+        None
+    };
     let mut result = build_check_connection_result(&status, browser_responsive, verification);
     if let Some(object) = result.as_object_mut() {
         if let Some(origin) = selected_origin {
@@ -115,7 +139,38 @@ pub(super) async fn handle_check_connection(
             );
         }
     }
-    print_output(&result, output_format)
+    print_output(&result, output_format)?;
+    if let Some(error) = verify_failure {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_connection_verify_error(
+    status: &BrokerStatus,
+    verification: Option<&anyhow::Result<bool>>,
+) -> Option<crate::snu::broker::BrokerClientError> {
+    if !status.browser_connected {
+        return Some(crate::snu::broker::BrokerClientError {
+            code: "SNU_NOT_CONNECTED".to_string(),
+            message: SNU_NOT_CONNECTED_MESSAGE.to_string(),
+        });
+    }
+    match verification {
+        Some(Ok(true)) => None,
+        Some(Ok(false)) => Some(crate::snu::broker::BrokerClientError {
+            code: "SNU_VERIFY_FAILED".to_string(),
+            message: SNU_STALE_TOKEN_MESSAGE.to_string(),
+        }),
+        Some(Err(error)) => Some(crate::snu::broker::BrokerClientError {
+            code: "SNU_VERIFY_FAILED".to_string(),
+            message: error.to_string(),
+        }),
+        None => Some(crate::snu::broker::BrokerClientError {
+            code: "SNU_VERIFY_FAILED".to_string(),
+            message: "SN-Utils session verification did not complete.".to_string(),
+        }),
+    }
 }
 
 /// Report instance metadata from the broker's session state (URL, origin,
@@ -127,8 +182,8 @@ pub(super) async fn handle_get_instance_info(
     target_origin: Option<String>,
     output_format: &OutputFormat,
 ) -> anyhow::Result<()> {
-    let _bridge = BrokerBridge::connect_or_spawn().await?;
-    let status = crate::snu::broker::broker_status().await?;
+    let bridge = BrokerBridge::connect_or_spawn().await?;
+    let status = bridge.status().await?;
     let value = build_instance_info_result(&status, target_origin.as_deref())?;
     print_output(&value, output_format)
 }
@@ -139,7 +194,7 @@ pub(super) fn build_check_connection_result(
     verification: Option<anyhow::Result<bool>>,
 ) -> Value {
     let mut result = json!({
-        "connected": browser_responsive,
+        "connected": status.browser_connected && browser_responsive,
         "broker_running": true,
         "broker_version": status.version,
         "ipc_addr": status.ipc_addr,
@@ -156,9 +211,7 @@ pub(super) fn build_check_connection_result(
                 if !valid {
                     object.insert(
                         "hint".to_string(),
-                        Value::String(
-                            "ServiceNow rejected the cached session token. Run /token in a ServiceNow tab to refresh it.".to_string(),
-                        ),
+                        Value::String(SNU_STALE_TOKEN_MESSAGE.to_string()),
                     );
                 }
             }

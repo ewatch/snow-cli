@@ -481,3 +481,54 @@ async fn test_config_delete_only_default_with_confirmation() {
     assert!(config.profiles.is_empty());
     assert!(config.default_profile.is_empty());
 }
+
+#[tokio::test]
+async fn test_find_profile_errors_are_typed_config_errors() {
+    use crate::config::error::ConfigError;
+
+    let (_tmp, config_path) = temp_config_path();
+    let empty_err = handle_find_profile(&config_path, &OutputFormat::Json, "dev123".to_string())
+        .await
+        .unwrap_err();
+    let empty_cfg = empty_err
+        .downcast_ref::<ConfigError>()
+        .expect("empty config should return ConfigError");
+    assert_eq!(empty_cfg.code, "CONFIG_NOT_FOUND");
+
+    handle_init(
+        &config_path,
+        Some("https://dev123466.service-now.com".to_string()),
+        None,
+        None,
+        None,
+        "dev".to_string(),
+    )
+    .await
+    .unwrap();
+
+    let miss_err = handle_find_profile(&config_path, &OutputFormat::Json, "prod999".to_string())
+        .await
+        .unwrap_err();
+    let miss_cfg = miss_err
+        .downcast_ref::<ConfigError>()
+        .expect("no-match should return ConfigError");
+    assert_eq!(miss_cfg.code, "PROFILE_NOT_FOUND");
+
+    let invalid_err = handle_find_profile(&config_path, &OutputFormat::Json, "   ".to_string())
+        .await
+        .unwrap_err();
+    let invalid_cfg = invalid_err
+        .downcast_ref::<ConfigError>()
+        .expect("empty instance should return ConfigError");
+    assert_eq!(invalid_cfg.code, "INVALID_INSTANCE");
+
+    let bad_url_err = normalize_instance_selector("https://bad host/secret?token=xyz").unwrap_err();
+    let bad_url_cfg = bad_url_err
+        .downcast_ref::<ConfigError>()
+        .expect("invalid URL should return ConfigError");
+    assert_eq!(bad_url_cfg.code, "INVALID_INSTANCE");
+    assert!(
+        !bad_url_cfg.to_string().contains("token=xyz"),
+        "invalid instance error must not echo raw untrusted input"
+    );
+}

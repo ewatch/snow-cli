@@ -2,7 +2,7 @@ use std::io::IsTerminal;
 
 use crate::cli::args::{CheckFields, DomainReadArgs, OutputFormat, TableArgs, TableCommands};
 use crate::cli::commands::domain;
-use crate::cli::io::{DEFAULT_MAX_STDIN_BYTES, read_to_string_limited};
+use crate::cli::io::read_data_arg;
 use crate::cli::output;
 use crate::cli::truncation;
 use crate::client::{AggregateResult, SnowClient, TableReadOptions, pagination::PaginationConfig};
@@ -488,7 +488,12 @@ pub async fn handle(
             offset,
             all,
         }) => {
-            tracing::info!(text = %text, "Finding tables");
+            let joined = text
+                .iter()
+                .map(crate::models::identifiers::EncodedQueryValue::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            tracing::info!(text = %joined, "Finding tables");
             let mut client =
                 crate::client::build_client_with_timeout(profile, instance, timeout_secs)?;
             let window = discovery::FindWindow { limit, offset, all };
@@ -1134,46 +1139,20 @@ fn field_value_as_text(record: &crate::models::record::Record, field: &str) -> O
     }
 }
 
-/// Read JSON data from `--data` flag or stdin.
-///
-/// If `data` is `Some`, use it directly.
-/// If `None`, read from stdin (but only if stdin is not a TTY,
-/// to avoid hanging waiting for interactive input).
+/// Read JSON data from `--data` (inline, `@<file>`, or `-`) or piped stdin.
 fn read_data(data: Option<String>, command_hint: &str) -> anyhow::Result<String> {
-    let stdin = std::io::stdin();
-    read_data_from(data, stdin.lock(), stdin.is_terminal(), command_hint)
+    read_data_arg(data, "JSON input", command_hint)
 }
 
-/// Internal implementation that accepts a generic reader and TTY flag.
-///
-/// This enables testing without relying on actual stdin behavior.
+/// Testable wrapper delegating to the shared CLI `--data` reader.
+#[cfg(test)]
 fn read_data_from<R: std::io::Read>(
     data: Option<String>,
     reader: R,
     is_tty: bool,
     command_hint: &str,
 ) -> anyhow::Result<String> {
-    if let Some(d) = data {
-        return Ok(d);
-    }
-
-    if is_tty {
-        return Err(ValidationError::new(format!(
-            "No data provided. Use --data or pipe JSON to snow-cli {command_hint}."
-        ))
-        .into());
-    }
-
-    let buf = read_to_string_limited(reader, DEFAULT_MAX_STDIN_BYTES, "JSON stdin input")?;
-
-    if buf.trim().is_empty() {
-        return Err(ValidationError::new(format!(
-            "No data received from stdin. Pipe valid JSON to snow-cli {command_hint}."
-        ))
-        .into());
-    }
-
-    Ok(buf)
+    crate::cli::io::read_data_arg_from(data, reader, is_tty, "JSON input", command_hint)
 }
 
 #[cfg(test)]

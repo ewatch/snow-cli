@@ -79,6 +79,35 @@ fn check_connection_result_marks_unresponsive_probe_disconnected() {
     let value = build_check_connection_result(&status, false, None);
     assert_eq!(value["connected"], false);
     assert_eq!(value["session_count"], 0);
+
+    // Even if browser_responsive were true (e.g. from a queued banner),
+    // `connected` must never report true while `browser_connected` is false.
+    let value_forced_false = build_check_connection_result(&status, true, None);
+    assert_eq!(value_forced_false["connected"], false);
+    assert_eq!(value_forced_false["browser_connected"], false);
+}
+
+#[test]
+fn check_connection_verify_error_classifies_disconnected_and_failed_probes() {
+    let disconnected = broker_status(Vec::new(), false);
+    let err = check_connection_verify_error(&disconnected, Some(&Err(anyhow!("not connected"))))
+        .expect("disconnected should fail --verify");
+    assert_eq!(err.code, "SNU_NOT_CONNECTED");
+
+    let connected = broker_status(
+        vec![instance_summary("https://dev.service-now.com", true)],
+        true,
+    );
+    assert!(check_connection_verify_error(&connected, Some(&Ok(true))).is_none());
+
+    let stale = check_connection_verify_error(&connected, Some(&Ok(false)))
+        .expect("stale token should fail --verify");
+    assert_eq!(stale.code, "SNU_VERIFY_FAILED");
+
+    let probe_err = check_connection_verify_error(&connected, Some(&Err(anyhow!("no session"))))
+        .expect("probe error should fail --verify");
+    assert_eq!(probe_err.code, "SNU_VERIFY_FAILED");
+    assert!(probe_err.message.contains("no session"));
 }
 
 #[test]

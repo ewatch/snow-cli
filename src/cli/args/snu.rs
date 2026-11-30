@@ -6,6 +6,9 @@ use crate::models::order_by::OrderBy;
 const SNU_AFTER_HELP: &str = "Examples:\n  snow-cli snu check-connection --verify\n  snow-cli snu query incident --query 'active=true' --fields sys_id,number --limit 10\n  snow-cli snu get-record incident <sys_id> --fields sys_id,number,short_description\n  snow-cli snu update-record sys_script_include <sys_id> --field script --content 'gs.info(\"hello\")'\n  snow-cli snu execute-bg-script --code 'gs.info(\"hello from SN-Utils\")'\n  snow-cli --instance https://dev12345.service-now.com snu query incident --query 'active=true'\n  snow-cli snu broker status\n\nNotes:\n  - Requires the SN-Utils browser extension with its ScriptSync helper tab open. Commands auto-start a local broker on 127.0.0.1:1978; run /token in a ServiceNow tab when prompted. Stop sn-scriptsync first if it owns that port.\n  - When the browser holds sessions for several instances, pass the global --instance <url-or-host> to pick one; `snu broker status` lists live sessions and `snu broker clear` drops cached ones.\n  - `snu update-record` and `snu delete-record` run as server-side background scripts over the bridge; `snu delete-record --dry-run` only previews matches and never deletes.\n  - Full command list, token/session lifecycle, and troubleshooting: https://ewatch.github.io/snow-cli/commands/snu.html";
 pub(crate) const READ_ONLY_SNU_AFTER_HELP: &str = "Examples:\n  snow-cli-ro snu check-connection --verify\n  snow-cli-ro snu query incident --query 'active=true' --fields sys_id,number --limit 10\n  snow-cli-ro snu get-record incident <sys_id> --fields sys_id,number,short_description\n  snow-cli-ro --instance https://dev12345.service-now.com snu query incident --query 'active=true'\n  snow-cli-ro snu broker status\n\nNotes:\n  - Requires the SN-Utils browser extension with its ScriptSync helper tab open. Commands auto-start a local broker on 127.0.0.1:1978; run /token in a ServiceNow tab when prompted. Stop sn-scriptsync first if it owns that port.\n  - Full command list, token/session lifecycle, and troubleshooting: https://ewatch.github.io/snow-cli/commands/snu.html";
 pub const DEFAULT_SNU_TIMEOUT_SECS: u64 = 180;
+/// Fast-fail default timeout for `snu check-connection` diagnostics so probing
+/// bridge health without an open helper tab does not block for minutes.
+pub const DEFAULT_SNU_CHECK_CONNECTION_TIMEOUT_SECS: u64 = 5;
 /// Default sysparm_fields used by snu record reads (query, get-record).
 pub const DEFAULT_SNU_FIELDS: &str = "sys_id,number,short_description";
 // --- SN-Utils bridge ---
@@ -20,10 +23,11 @@ pub struct SnuArgs {
 #[derive(Args, Debug)]
 pub struct SnuCheckConnectionArgs {
     /// Seconds to wait for helper/session/response
-    #[arg(long, default_value_t = DEFAULT_SNU_TIMEOUT_SECS)]
+    #[arg(long, default_value_t = DEFAULT_SNU_CHECK_CONNECTION_TIMEOUT_SECS)]
     pub timeout_secs: u64,
     /// Also probe ServiceNow with the cached session to prove the g_ck
-    /// token is still valid (adds `token_valid` to the output)
+    /// token is still valid (adds `token_valid` to the output and exits
+    /// non-zero when disconnected or verification fails)
     #[arg(long)]
     pub verify: bool,
 }
@@ -160,7 +164,7 @@ pub enum SnuCommands {
         /// Table name
         table: TableName,
 
-        /// JSON object of field/value pairs for the new record
+        /// JSON object of field/value pairs for the new record (inline JSON, `@<file>`, or `-` for stdin)
         #[arg(long)]
         data: Option<String>,
 
@@ -190,7 +194,7 @@ pub enum SnuCommands {
         /// Record sys_id
         sys_id: SysId,
 
-        /// JSON object of field/value pairs to update (use for multiple fields)
+        /// JSON object of field/value pairs to update (inline JSON, `@<file>`, or `-` for stdin)
         #[arg(long, group = "update_source")]
         data: Option<String>,
 
@@ -402,7 +406,7 @@ pub struct SnuRestReadArgs {
 pub struct SnuRestWriteArgs {
     /// Instance-relative REST endpoint
     pub endpoint: String,
-    /// JSON request body
+    /// JSON request body (inline JSON, `@<file>`, or `-` for stdin)
     #[arg(long)]
     pub data: Option<String>,
     /// Query parameter in key=value form; repeat for multiple unique keys
@@ -622,7 +626,7 @@ mod tests {
                     timeout_secs,
                     verify,
                 }) => {
-                    assert_eq!(timeout_secs, DEFAULT_SNU_TIMEOUT_SECS);
+                    assert_eq!(timeout_secs, DEFAULT_SNU_CHECK_CONNECTION_TIMEOUT_SECS);
                     assert!(!verify);
                 }
                 _ => panic!("Expected Snu CheckConnection command"),

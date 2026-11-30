@@ -385,3 +385,173 @@ fn snu_context_screenshot_and_attachment_preserve_wire_payloads_and_outputs() {
         })
     );
 }
+
+fn fake_broker_status_json(addr: &str, browser_connected: bool) -> Value {
+    let instances = if browser_connected {
+        json!([{
+            "url": "https://dev.service-now.com",
+            "origin": "https://dev.service-now.com",
+            "has_g_ck": true,
+            "scope": "global",
+            "is_latest": true
+        }])
+    } else {
+        json!([])
+    };
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "ipc_addr": addr,
+        "browser_connected": browser_connected,
+        "helper": {
+            "generation": if browser_connected { 1 } else { 0 },
+            "security_gate_support": "unknown",
+            "instance_gates": {}
+        },
+        "session_count": if browser_connected { 1 } else { 0 },
+        "latest_instance_url": if browser_connected { json!("https://dev.service-now.com") } else { Value::Null },
+        "instances": instances,
+        "idle_timeout_secs": 1800
+    })
+}
+
+fn run_check_connection_with_fake_broker(
+    args: &[&str],
+    browser_connected: bool,
+    verify_token_valid: Option<bool>,
+    expected_requests: usize,
+) -> (Output, Vec<Value>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let addr_str = addr.to_string();
+    let (tx, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        for _ in 0..expected_requests {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let response = match request["kind"].as_str().unwrap() {
+                "ping" | "send_banner" => json!({ "ok": true }),
+                "status" | "refresh_capabilities" => json!({
+                    "ok": true,
+                    "status": fake_broker_status_json(&addr_str, browser_connected)
+                }),
+                "verify_session" => match verify_token_valid {
+                    Some(valid) => json!({ "ok": true, "token_valid": valid }),
+                    None => json!({
+                        "ok": false,
+                        "error_code": "SNU_NO_SESSION",
+                        "error": "no SN-Utils browser session to verify"
+                    }),
+                },
+                other => panic!("unexpected broker request kind: {other}"),
+            };
+            tx.send(request).unwrap();
+            writeln!(stream, "{response}").unwrap();
+        }
+    });
+
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_SNU_BROKER_ADDR", addr.to_string())
+        .env("SNOW_CLI_CONFIG", config_dir.path().join("config.toml"))
+        .args(args)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    let requests = rx.try_iter().collect();
+    (output, requests)
+}
+
+#[test]
+fn snu_check_connection_disconnected_fast_fails_and_exits_nonzero_with_verify() {
+    // Expect only ping + status: never sends send_banner, verify_session, or refresh_capabilities.
+    let started = std::time::Instant::now();
+    let (output, requests) = run_check_connection_with_fake_broker(
+        &["snu", "check-connection", "--verify", "--timeout-secs", "2"],
+        false,
+        None,
+        2,
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "disconnected check-connection --verify should fast-fail"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let kinds: Vec<&str> = requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["ping", "status"]);
+
+    let stdout: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["connected"], false);
+    assert_eq!(stdout["browser_connected"], false);
+    assert_eq!(stdout["token_valid"], Value::Null);
+    assert!(stdout["verify_error"].as_str().is_some());
+
+    let stderr: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(stderr["error"]["code"], "SNU_NOT_CONNECTED");
+
+    // Without --verify, check-connection still reports connected: false and exits 0.
+    let (plain_output, plain_requests) =
+        run_check_connection_with_fake_broker(&["snu", "check-connection"], false, None, 2);
+    assert!(plain_output.status.success());
+    assert_eq!(plain_requests.len(), 2);
+    let plain_stdout: Value = serde_json::from_slice(&plain_output.stdout).unwrap();
+    assert_eq!(plain_stdout["connected"], false);
+    assert_eq!(plain_stdout["browser_connected"], false);
+}
+
+#[test]
+fn snu_check_connection_verify_exits_based_on_token_validity() {
+    // Connected + valid token -> exit 0.
+    // Request sequence: ping, status, send_banner, verify_session, refresh_capabilities, status.
+    let (ok_output, _) = run_check_connection_with_fake_broker(
+        &["snu", "check-connection", "--verify"],
+        true,
+        Some(true),
+        6,
+    );
+    let ok_stdout = successful_json(ok_output);
+    assert_eq!(ok_stdout["connected"], true);
+    assert_eq!(ok_stdout["browser_connected"], true);
+    assert_eq!(ok_stdout["token_valid"], true);
+
+    // Connected + stale token -> prints JSON snapshot and exits 1 with SNU_VERIFY_FAILED.
+    let (stale_output, _) = run_check_connection_with_fake_broker(
+        &["snu", "check-connection", "--verify"],
+        true,
+        Some(false),
+        6,
+    );
+    assert_eq!(stale_output.status.code(), Some(1));
+    let stale_stdout: Value = serde_json::from_slice(&stale_output.stdout).unwrap();
+    assert_eq!(stale_stdout["connected"], true);
+    assert_eq!(stale_stdout["token_valid"], false);
+    assert!(stale_stdout["hint"].as_str().unwrap().contains("/token"));
+    let stale_stderr: Value = serde_json::from_slice(&stale_output.stderr).unwrap();
+    assert_eq!(stale_stderr["error"]["code"], "SNU_VERIFY_FAILED");
+}
+
+#[test]
+fn snu_rest_post_supports_at_file_data() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let payload_path = temp_dir.path().join("body.json");
+    std::fs::write(&payload_path, r#"{"batch":"plugins"}"#).unwrap();
+    let data_arg = format!("@{}", payload_path.display());
+
+    let (output, requests) = run_snu_with_fake_broker(&[
+        "snu",
+        "rest",
+        "post",
+        "/api/sn_cicd/app/batch/install",
+        "--data",
+        &data_arg,
+    ]);
+    let _ = successful_json(output);
+    let payload = send_action_payload(&requests);
+    assert_eq!(payload["body"], json!({"batch": "plugins"}));
+}

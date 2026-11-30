@@ -13,12 +13,12 @@ pub(crate) const TABLE_LIST_AFTER_HELP: &str = "Examples:\n  snow-cli table list
 
 pub(crate) const TABLE_GET_AFTER_HELP: &str = "Examples:\n  snow-cli table get incident <sys_id> --display-value both\n  snow-cli table get sys_script_include ChangeRequestStateHandler --fields name,api_name,script\n  snow-cli table get sys_script_include ChangeRequestStateHandler --fields script --raw | grep -n canMoveTo\n  snow-cli table get incident INC0010001 --key-field number\n\nNotes:\n  - A record that is not a 32-hex sys_id is looked up by --key-field (default: number for values like INC0010001, otherwise name); several matches fail with the candidates' sys_ids.\n  - Reference fields return plain values by default; pass --reference-links to include {\"link\",\"value\"} URLs.\n  - --raw prints the single --fields value verbatim (no JSON escaping).";
 
-const TABLE_CREATE_AFTER_HELP: &str = "Examples:\n  snow-cli table create incident --data '{\"short_description\":\"VPN down\"}'\n  echo '{\"short_description\":\"From stdin\"}' | snow-cli table create incident";
+const TABLE_CREATE_AFTER_HELP: &str = "Examples:\n  snow-cli table create incident --data '{\"short_description\":\"VPN down\"}'\n  snow-cli table create incident --data @payload.json\n  echo '{\"short_description\":\"From stdin\"}' | snow-cli table create incident";
 
 const TABLE_DELETE_AFTER_HELP: &str = "Examples:\n  snow-cli table delete incident <sys_id> --yes\n  snow-cli table delete incident <sys_id> --yes --ignore-not-found\n\nNotes:\n  - Sends a single DELETE /api/now/table/<table>/<sys_id> request (no preflight GET).\n  - By default, deleting an absent record fails with RECORD_NOT_FOUND (exit 4).\n  - With --ignore-not-found, succeeds (exit 0) with outcome \"already_absent\" only when ServiceNow returns HTTP 404 RECORD_NOT_FOUND (\"No Record found\").\n  - Wrong table (400 INVALID_TABLE), generic HTTP 404 (NOT_FOUND), ACL/permission errors (403), auth failures (401), and 5xx/transport errors still fail non-zero.\n  - ServiceNow returns \"No Record found\" for both absent records and records hidden by ACLs or domain separation, so --ignore-not-found is opt-in.\n  - Create, update, data import, and script mutations are not blindly idempotent; convergent --ignore-not-found applies only to table delete.";
 
 pub(crate) const TABLE_STATS_AFTER_HELP: &str = "Examples:\n  snow-cli table stats incident\n  snow-cli table stats incident --query 'active=true'\n  snow-cli table stats incident --group-by state,priority\n  snow-cli table stats incident --group-by state,assignment_group --display-value\n  snow-cli table stats incident --group-by state --avg priority --having 'count>5'";
-pub(crate) const TABLE_FIND_AFTER_HELP: &str = "Examples:\n  snow-cli table find flow\n  snow-cli table find 'service catalog' --limit 50\n\nNotes:\n  - Matches name or label (case-insensitive contains), sorted by name.\n  - Each row has name, label, extends (parent table), and scope.\n  - Output is bounded to 20 tables; use --limit, --offset, or --all.";
+pub(crate) const TABLE_FIND_AFTER_HELP: &str = "Examples:\n  snow-cli table find flow\n  snow-cli table find service activity --limit 50\n\nNotes:\n  - Matches name or label (case-insensitive contains), sorted by name; multiple words match tables whose name or label contains every word.\n  - Each row has name, label, extends (parent table), and scope.\n  - Output is bounded to 20 tables; use --limit, --offset, or --all.";
 
 pub(crate) const TABLE_CHOICES_AFTER_HELP: &str = "Examples:\n  snow-cli table choices incident priority\n  snow-cli table choices incident\n  snow-cli table choices change_request state --language de\n\nNotes:\n  - Choices are taken from the most specific table in the hierarchy that defines them\n    (incident.priority choices live on task); each row names that table.\n  - Rows have element, value, label, sequence, table, and dependent_value when set.";
 
@@ -134,8 +134,9 @@ pub struct TableSchemaArgs {
 
 #[derive(Args, Debug)]
 pub struct TableFindArgs {
-    /// Text to look for in table names and labels (e.g., flow)
-    pub text: EncodedQueryValue,
+    /// Text to look for in table names and labels (e.g., flow, service activity)
+    #[arg(required = true, num_args = 1..)]
+    pub text: Vec<EncodedQueryValue>,
 
     /// Maximum number of tables to return (default: 20)
     #[arg(long, conflicts_with = "all")]
@@ -229,7 +230,7 @@ pub enum TableCommands {
         /// Table name
         table: TableName,
 
-        /// JSON data for the record
+        /// JSON data for the record (inline JSON, `@<file>`, or `-` for stdin; omitted reads piped stdin)
         #[arg(long)]
         data: Option<String>,
     },
@@ -242,7 +243,7 @@ pub enum TableCommands {
         /// Record sys_id
         sys_id: SysId,
 
-        /// JSON data for the update
+        /// JSON data for the update (inline JSON, `@<file>`, or `-` for stdin; omitted reads piped stdin)
         #[arg(long)]
         data: Option<String>,
     },
@@ -658,5 +659,51 @@ mod tests {
             },
             _ => panic!("Expected Table command"),
         }
+    }
+
+    #[test]
+    fn test_parse_table_find_multi_word_and_rejects_query_operators() {
+        let cli = Cli::parse_from([
+            "snow-cli", "table", "find", "service", "activity", "--limit", "5",
+        ]);
+        match cli.command {
+            Commands::Table(args) => match args.command {
+                TableCommands::Find(TableFindArgs { text, limit, .. }) => {
+                    let words: Vec<&str> = text.iter().map(EncodedQueryValue::as_str).collect();
+                    assert_eq!(words, ["service", "activity"]);
+                    assert_eq!(limit, Some(5));
+                }
+                _ => panic!("Expected Table Find command"),
+            },
+            _ => panic!("Expected Table command"),
+        }
+
+        let ro = crate::cli::readonly_args::ReadOnlyCli::parse_from([
+            "snow-cli-ro",
+            "table",
+            "find",
+            "service",
+            "activity",
+            "--limit",
+            "5",
+        ]);
+        let converted = ro.into_full_cli();
+        match converted.command {
+            Commands::Table(args) => match args.command {
+                TableCommands::Find(TableFindArgs { text, limit, .. }) => {
+                    let words: Vec<&str> = text.iter().map(EncodedQueryValue::as_str).collect();
+                    assert_eq!(words, ["service", "activity"]);
+                    assert_eq!(limit, Some(5));
+                }
+                _ => panic!("Expected Table Find command"),
+            },
+            _ => panic!("Expected Table command"),
+        }
+
+        assert!(Cli::try_parse_from(["snow-cli", "table", "find", "a^ORactive=true"]).is_err());
+        assert!(
+            Cli::try_parse_from(["snow-cli", "table", "find", "service", "a^ORactive=true"])
+                .is_err()
+        );
     }
 }

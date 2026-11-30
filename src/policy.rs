@@ -656,7 +656,7 @@ mod tests {
         }));
         assert_allowed(Commands::Table(TableArgs {
             command: TableCommands::Find(TableFindArgs {
-                text: "flow".parse().unwrap(),
+                text: vec!["flow".parse().unwrap()],
                 limit: None,
                 offset: 0,
                 all: false,

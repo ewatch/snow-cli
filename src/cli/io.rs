@@ -1,7 +1,10 @@
 use crate::models::validation::ValidationError;
-use std::io::Read;
+use std::io::{IsTerminal, Read};
+use std::path::Path;
 
 pub const DEFAULT_MAX_STDIN_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum payload size accepted via `--data @<file>` (10 MiB, matching stdin).
+pub const DEFAULT_MAX_DATA_FILE_BYTES: u64 = DEFAULT_MAX_STDIN_BYTES;
 
 pub fn read_to_string_limited<R: std::io::Read>(
     reader: R,
@@ -25,7 +28,7 @@ pub fn read_to_string_limited<R: std::io::Read>(
 /// [`InputFileError`](crate::error::InputFileError) so the error names the
 /// argument (for example `--file`) without echoing the private path.
 pub fn read_input_file(
-    path: &std::path::Path,
+    path: &Path,
     label: &'static str,
     argument: &'static str,
 ) -> anyhow::Result<Vec<u8>> {
@@ -41,7 +44,7 @@ pub fn read_input_file(
 
 /// [`read_input_file`] for UTF-8 text inputs.
 pub fn read_input_file_to_string(
-    path: &std::path::Path,
+    path: &Path,
     label: &'static str,
     argument: &'static str,
 ) -> anyhow::Result<String> {
@@ -49,6 +52,124 @@ pub fn read_input_file_to_string(
     String::from_utf8(bytes).map_err(|_| {
         ValidationError::new(format!("{label} passed to {argument} is not valid UTF-8")).into()
     })
+}
+
+/// [`read_input_file_to_string`] bounded to `max_bytes` so oversized `--data @<file>`
+/// inputs fail with a validation error instead of exhausting memory.
+pub fn read_input_file_to_string_limited(
+    path: &Path,
+    max_bytes: u64,
+    label: &'static str,
+    argument: &'static str,
+) -> anyhow::Result<String> {
+    let map_io = |error: std::io::Error| -> anyhow::Error {
+        crate::error::InputFileError {
+            label,
+            argument,
+            kind: error.kind(),
+        }
+        .into()
+    };
+    let file = std::fs::File::open(path).map_err(map_io)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(map_io)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ValidationError::new(format!(
+            "{label} passed to {argument} exceeds the maximum supported size of {max_bytes} bytes."
+        ))
+        .into());
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        ValidationError::new(format!("{label} passed to {argument} is not valid UTF-8")).into()
+    })
+}
+
+/// Resolve a `--data` value supporting inline text, `@<path>` file reads,
+/// `@@<literal>` escaping for raw payloads starting with `@`, and `-` for stdin.
+pub fn read_explicit_data_arg(raw: &str, label: &'static str) -> anyhow::Result<String> {
+    let stdin = std::io::stdin();
+    read_explicit_data_arg_from(raw, stdin.lock(), label)
+}
+
+/// Testable core of [`read_explicit_data_arg`].
+pub fn read_explicit_data_arg_from<R: Read>(
+    raw: &str,
+    reader: R,
+    label: &'static str,
+) -> anyhow::Result<String> {
+    if raw == "-" {
+        let buf = read_to_string_limited(reader, DEFAULT_MAX_STDIN_BYTES, label)?;
+        if buf.trim().is_empty() {
+            return Err(ValidationError::new(
+                "No data received from stdin for --data -. Pipe a non-empty payload on stdin.",
+            )
+            .into());
+        }
+        return Ok(buf);
+    }
+
+    if let Some(rest) = raw.strip_prefix('@') {
+        if rest.starts_with('@') {
+            return Ok(rest.to_string());
+        }
+        if rest.trim().is_empty() {
+            return Err(ValidationError::new(
+                "Invalid --data file reference: provide a file path after '@', or use '@@' for a literal '@'.",
+            )
+            .into());
+        }
+        return read_input_file_to_string_limited(
+            Path::new(rest),
+            DEFAULT_MAX_DATA_FILE_BYTES,
+            label,
+            "--data",
+        );
+    }
+
+    Ok(raw.to_string())
+}
+
+/// Resolve a required `--data` argument (inline, `@<path>`, or `-`) or fall
+/// back to non-TTY stdin when `--data` is omitted.
+pub fn read_data_arg(
+    data: Option<String>,
+    label: &'static str,
+    command_hint: &str,
+) -> anyhow::Result<String> {
+    let stdin = std::io::stdin();
+    read_data_arg_from(data, stdin.lock(), stdin.is_terminal(), label, command_hint)
+}
+
+/// Testable core of [`read_data_arg`].
+pub fn read_data_arg_from<R: Read>(
+    data: Option<String>,
+    reader: R,
+    is_tty: bool,
+    label: &'static str,
+    command_hint: &str,
+) -> anyhow::Result<String> {
+    if let Some(raw) = data {
+        return read_explicit_data_arg_from(&raw, reader, label);
+    }
+
+    if is_tty {
+        return Err(ValidationError::new(format!(
+            "No data provided. Use --data '<json>', --data @<file>, --data -, or pipe input to snow-cli {command_hint}."
+        ))
+        .into());
+    }
+
+    let buf = read_to_string_limited(reader, DEFAULT_MAX_STDIN_BYTES, label)?;
+    if buf.trim().is_empty() {
+        return Err(ValidationError::new(format!(
+            "No data received from stdin. Pipe a non-empty payload to snow-cli {command_hint}."
+        ))
+        .into());
+    }
+
+    Ok(buf)
 }
 
 #[cfg(test)]
@@ -81,5 +202,78 @@ mod tests {
             !message.contains("definitely-missing"),
             "path must not leak"
         );
+    }
+
+    #[test]
+    fn read_data_arg_supports_at_file_dash_stdin_and_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload_path = dir.path().join("payload.json");
+        std::fs::write(&payload_path, r#"{"plugin":"hr"}"#).unwrap();
+
+        let from_file = read_data_arg_from(
+            Some(format!("@{}", payload_path.display())),
+            std::io::Cursor::new(b""),
+            true,
+            "API request body",
+            "api post <path>",
+        )
+        .unwrap();
+        assert_eq!(from_file, r#"{"plugin":"hr"}"#);
+
+        let from_dash = read_data_arg_from(
+            Some("-".to_string()),
+            std::io::Cursor::new(br#"{"from":"dash"}"#),
+            true,
+            "API request body",
+            "api post <path>",
+        )
+        .unwrap();
+        assert_eq!(from_dash, r#"{"from":"dash"}"#);
+
+        let escaped = read_data_arg_from(
+            Some("@@literal".to_string()),
+            std::io::Cursor::new(b""),
+            true,
+            "API request body",
+            "api post <path>",
+        )
+        .unwrap();
+        assert_eq!(escaped, "@literal");
+    }
+
+    #[test]
+    fn read_data_arg_errors_safely_on_bad_at_file_and_empty_dash() {
+        let missing = read_explicit_data_arg_from(
+            "@/tmp/definitely-missing-snow-cli-secret-dir/body.json",
+            std::io::Cursor::new(b""),
+            "API request body",
+        )
+        .unwrap_err();
+        let typed = missing
+            .downcast_ref::<crate::error::InputFileError>()
+            .expect("missing @file should return InputFileError");
+        assert_eq!(typed.argument, "--data");
+        assert!(
+            !missing.to_string().contains("definitely-missing"),
+            "path must not leak"
+        );
+
+        let empty_ref =
+            read_explicit_data_arg_from("@", std::io::Cursor::new(b""), "API request body")
+                .unwrap_err();
+        assert!(empty_ref.downcast_ref::<ValidationError>().is_some());
+
+        let empty_dash =
+            read_explicit_data_arg_from("-", std::io::Cursor::new(b"   \n"), "API request body")
+                .unwrap_err();
+        assert!(empty_dash.downcast_ref::<ValidationError>().is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let big_path = dir.path().join("big.json");
+        std::fs::write(&big_path, b"abcdef").unwrap();
+        let oversized =
+            read_input_file_to_string_limited(&big_path, 5, "API request body", "--data")
+                .unwrap_err();
+        assert!(oversized.downcast_ref::<ValidationError>().is_some());
     }
 }

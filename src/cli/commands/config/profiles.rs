@@ -1,4 +1,6 @@
 use super::*;
+use crate::config::error::ConfigError;
+use crate::config::profile::program_name;
 
 #[derive(Debug, serde::Serialize)]
 pub(super) struct ProfileMatch {
@@ -212,11 +214,15 @@ pub(super) async fn handle_edit_profile_with_oauth_options(
 ) -> anyhow::Result<serde_json::Value> {
     let config = AppConfig::load_from(config_path)?;
     if !config.profiles.contains_key(&name) {
-        anyhow::bail!(
-            "{}. Use `snow-cli profile add {} --instance <url>` to create it.",
-            config.profile_not_found_message(&name),
-            name
-        );
+        return Err(ConfigError::new(
+            "PROFILE_NOT_FOUND",
+            format!(
+                "{}. Use `snow-cli profile add {} --instance <url>` to create it.",
+                config.profile_not_found_message(&name),
+                name
+            ),
+        )
+        .into());
     }
 
     handle_set_profile_with_oauth_options(
@@ -377,9 +383,11 @@ pub(super) async fn handle_list_profiles(
     let config = AppConfig::load_from(config_path)?;
 
     if config.profiles.is_empty() {
-        anyhow::bail!(
-            "No profiles configured. Run `snow-cli profile add default --instance <url>` to get started."
-        );
+        return Err(ConfigError::new(
+            "CONFIG_NOT_FOUND",
+            "No profiles configured. Run `snow-cli profile add default --instance <url>` to get started.",
+        )
+        .into());
     }
 
     let mut names: Vec<&String> = config.profiles.keys().collect();
@@ -430,9 +438,11 @@ pub(super) async fn handle_find_profile(
     let config = AppConfig::load_from(config_path)?;
 
     if config.profiles.is_empty() {
-        anyhow::bail!(
-            "No profiles configured. Run `snow-cli profile add default --instance <url>` to get started."
-        );
+        return Err(ConfigError::new(
+            "CONFIG_NOT_FOUND",
+            "No profiles configured. Run `snow-cli profile add default --instance <url>` to get started.",
+        )
+        .into());
     }
 
     let selector = normalize_instance_selector(&instance)?;
@@ -450,10 +460,15 @@ pub(super) async fn handle_find_profile(
     matches.sort_by(|a, b| a.name.cmp(&b.name));
 
     if matches.is_empty() {
-        anyhow::bail!(
-            "No profile found for instance '{}'. Run `snow-cli profile list` to see configured profiles.",
-            instance
-        );
+        let bin = program_name();
+        return Err(ConfigError::new(
+            "PROFILE_NOT_FOUND",
+            format!(
+                "No profile found for instance '{}'. Run `{bin} profile list` or `{bin} profile sdk list` to see available profiles.",
+                selector.host
+            ),
+        )
+        .into());
     }
 
     output::print_list(&matches, output_format)
@@ -462,7 +477,7 @@ pub(super) async fn handle_find_profile(
 pub(super) fn normalize_instance_selector(input: &str) -> anyhow::Result<InstanceSelector> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("Instance must not be empty.");
+        return Err(ConfigError::new("INVALID_INSTANCE", "Instance must not be empty.").into());
     }
 
     let url_candidate = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
@@ -471,15 +486,16 @@ pub(super) fn normalize_instance_selector(input: &str) -> anyhow::Result<Instanc
         format!("https://{trimmed}")
     };
 
+    // Never echo arbitrary raw input in errors in case it contains credentials or queries.
     let url = url::Url::parse(&url_candidate).map_err(|_| {
-        anyhow::anyhow!(
-            "Invalid instance '{}'. Use an instance name, host, or URL.",
-            input
+        ConfigError::new(
+            "INVALID_INSTANCE",
+            "Invalid instance. Use an instance name, host, or URL.",
         )
     })?;
     let host = url
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("Invalid instance '{}'. Missing host.", input))?
+        .ok_or_else(|| ConfigError::new("INVALID_INSTANCE", "Invalid instance: missing host."))?
         .trim_end_matches('.')
         .to_ascii_lowercase();
 
@@ -528,7 +544,9 @@ pub(super) async fn handle_default_profile(
     let mut config = AppConfig::load_from(config_path)?;
 
     if !config.profiles.contains_key(&name) {
-        anyhow::bail!("{}", config.profile_not_found_message(&name));
+        return Err(
+            ConfigError::new("PROFILE_NOT_FOUND", config.profile_not_found_message(&name)).into(),
+        );
     }
 
     config.default_profile = name.clone();
@@ -682,7 +700,9 @@ pub(super) async fn handle_delete_profile(
     let mut config = AppConfig::load_from(config_path)?;
 
     if !config.profiles.contains_key(&name) {
-        anyhow::bail!("{}", config.profile_not_found_message(&name));
+        return Err(
+            ConfigError::new("PROFILE_NOT_FOUND", config.profile_not_found_message(&name)).into(),
+        );
     }
 
     let is_default = config.default_profile == name;
@@ -703,7 +723,11 @@ pub(super) async fn handle_delete_profile(
         }
 
         if !config.profiles.contains_key(&replacement) {
-            anyhow::bail!("New default profile '{}' does not exist.", replacement);
+            return Err(ConfigError::new(
+                "PROFILE_NOT_FOUND",
+                format!("New default profile '{}' does not exist.", replacement),
+            )
+            .into());
         }
 
         config.default_profile = replacement;

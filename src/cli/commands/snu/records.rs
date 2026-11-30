@@ -1,24 +1,9 @@
 use super::*;
 
-/// Read a JSON object payload from `--data` or, when absent, from stdin.
+/// Read a JSON object payload from `--data` (inline, `@<file>`, or `-`) or,
+/// when absent, from piped stdin.
 pub(super) fn resolve_record_data(data: Option<String>) -> anyhow::Result<Map<String, Value>> {
-    let raw = match data {
-        Some(data) if !data.trim().is_empty() => data,
-        _ => {
-            let stdin = std::io::stdin();
-            if stdin.is_terminal() {
-                anyhow::bail!(
-                    "No record data provided. Pass --data '<json>' or pipe a JSON object on stdin."
-                );
-            }
-            read_to_string_limited(
-                stdin.lock(),
-                DEFAULT_MAX_STDIN_BYTES,
-                "record data stdin input",
-            )
-            .context("failed to read record data from stdin")?
-        }
-    };
+    let raw = crate::cli::io::read_data_arg(data, "Record data", "snu create-record <table>")?;
     parse_json_object(&raw, "data")
 }
 
@@ -193,9 +178,13 @@ pub(super) fn resolve_update_fields(
 ) -> anyhow::Result<Map<String, Value>> {
     match (data, field, content) {
         (Some(data), _, _) => {
-            let object = parse_json_object(&data, "data")?;
+            let raw = crate::cli::io::read_explicit_data_arg(&data, "Record update data")?;
+            let object = parse_json_object(&raw, "data")?;
             if object.is_empty() {
-                anyhow::bail!("--data must contain at least one key/value pair");
+                return Err(crate::models::validation::ValidationError::new(
+                    "--data must contain at least one key/value pair",
+                )
+                .into());
             }
             Ok(object)
         }
@@ -204,9 +193,10 @@ pub(super) fn resolve_update_fields(
             object.insert(field, Value::String(content));
             Ok(object)
         }
-        (None, _, _) => {
-            anyhow::bail!("provide either --data '<json object>' or both --field and --content")
-        }
+        (None, _, _) => Err(crate::models::validation::ValidationError::new(
+            "provide either --data '<json object>' (or @<file> / -) or both --field and --content",
+        )
+        .into()),
     }
 }
 

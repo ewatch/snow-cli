@@ -1162,6 +1162,102 @@ async fn test_table_create_from_stdin() {
         .stdout(predicate::str::contains("INC004"));
 }
 
+#[tokio::test]
+async fn test_table_create_and_update_support_at_file_and_dash_stdin() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/now/table/incident"))
+        .and(body_string_contains("from_at_file"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "result": { "sys_id": "file123", "number": "INC005" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/now/table/incident"))
+        .and(body_string_contains("from_dash"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "result": { "sys_id": "dash123", "number": "INC006" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(
+            "/api/now/table/incident/6816f79cc0a8016401c5a33be04be441",
+        ))
+        .and(body_string_contains("updated_via_file"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "sys_id": "6816f79cc0a8016401c5a33be04be441",
+                "short_description": "updated_via_file"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (dir, config_path) = api_key_config(&server.uri());
+    let create_file = dir.path().join("create.json");
+    std::fs::write(&create_file, r#"{"short_description":"from_at_file"}"#).unwrap();
+    let update_file = dir.path().join("update.json");
+    std::fs::write(&update_file, r#"{"short_description":"updated_via_file"}"#).unwrap();
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "table",
+            "create",
+            "incident",
+            "--data",
+            &format!("@{}", create_file.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("file123"));
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "table",
+            "create",
+            "incident",
+            "--data",
+            "-",
+        ])
+        .write_stdin(r#"{"short_description":"from_dash"}"#)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("dash123"));
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "table",
+            "update",
+            "incident",
+            "6816f79cc0a8016401c5a33be04be441",
+            "--data",
+            &format!("@{}", update_file.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("updated_via_file"));
+}
+
 // --- table update ---
 
 #[tokio::test]
@@ -2438,6 +2534,66 @@ fn test_table_find_rejects_query_operators() {
         ])
         .assert()
         .code(2);
+}
+
+#[tokio::test]
+async fn test_table_find_multi_word_builds_nq_query() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/now/table/sys_db_object"))
+        .and(query_param(
+            "sysparm_query",
+            "nameLIKEservice^nameLIKEactivity^NQlabelLIKEservice^labelLIKEactivity^ORDERBYname",
+        ))
+        .and(query_param(
+            "sysparm_fields",
+            "name,label,super_class.name,sys_scope.scope",
+        ))
+        .and(query_param("sysparm_limit", "5"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("X-Total-Count", "1")
+                .set_body_json(serde_json::json!({
+                    "result": [{
+                        "name": "sn_hr_core_service_activity",
+                        "label": "HR Service Activity",
+                        "super_class.name": "",
+                        "sys_scope.scope": "sn_hr_core"
+                    }]
+                })),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+
+    for bin in ["snow-cli", "snow-cli-ro"] {
+        let mut cmd = if bin == "snow-cli" {
+            cargo_bin_cmd!("snow-cli")
+        } else {
+            cargo_bin_cmd!("snow-cli-ro")
+        };
+        let assert = cmd
+            .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_API_TOKEN", "test-api-token")
+            .args([
+                "--instance",
+                &server.uri(),
+                "table",
+                "find",
+                "service",
+                "activity",
+                "--limit",
+                "5",
+            ])
+            .assert()
+            .success();
+        let stdout: serde_json::Value =
+            serde_json::from_slice(&assert.get_output().stdout).unwrap();
+        assert_eq!(stdout["records"][0]["name"], "sn_hr_core_service_activity");
+    }
 }
 
 #[tokio::test]

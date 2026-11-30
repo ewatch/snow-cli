@@ -160,6 +160,64 @@ async fn test_api_post_from_stdin() {
         .stdout(predicate::str::contains(r#""ok":true"#));
 }
 
+#[tokio::test]
+async fn test_api_post_with_at_file_and_dash_stdin() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/sn_cicd/app/batch/install"))
+        .and(body_string_contains("from_file_payload"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": "file"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/sn_cicd/app/batch/install"))
+        .and(body_string_contains("from_dash_stdin"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": "dash"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (dir, config_path) = api_key_config(&server.uri());
+    let payload_path = dir.path().join("batch.json");
+    std::fs::write(&payload_path, r#"{"name":"from_file_payload"}"#).unwrap();
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "post",
+            "/api/sn_cicd/app/batch/install",
+            "--data",
+            &format!("@{}", payload_path.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""ok":"file""#));
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "post",
+            "/api/sn_cicd/app/batch/install",
+            "--data",
+            "-",
+        ])
+        .write_stdin(r#"{"name":"from_dash_stdin"}"#)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""ok":"dash""#));
+}
+
 // =============================================================
 // api put
 // =============================================================

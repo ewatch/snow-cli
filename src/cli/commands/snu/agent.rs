@@ -130,7 +130,10 @@ fn rest_write_parts(
 ) -> anyhow::Result<RestRequestParts> {
     let data = request
         .data
-        .map(|raw| serde_json::from_str(&raw).context("failed to parse --data as JSON"))
+        .map(|raw| {
+            let content = crate::cli::io::read_explicit_data_arg(&raw, "REST request body")?;
+            serde_json::from_str(&content).context("failed to parse --data as JSON")
+        })
         .transpose()?;
     Ok(RestRequestParts {
         method,

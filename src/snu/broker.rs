@@ -783,6 +783,13 @@ impl BrokerBridge {
         })
     }
 
+    pub async fn status(&self) -> anyhow::Result<BrokerStatus> {
+        self.request(BrokerRequest::Status)
+            .await?
+            .status
+            .ok_or_else(|| anyhow!("SN-Utils broker did not return status"))
+    }
+
     pub async fn refresh_helper_capabilities(
         &self,
         timeout_secs: u64,
@@ -1029,12 +1036,7 @@ where
 }
 
 pub async fn broker_status() -> anyhow::Result<BrokerStatus> {
-    BrokerBridge::connect_existing()
-        .await?
-        .request(BrokerRequest::Status)
-        .await?
-        .status
-        .ok_or_else(|| anyhow!("SN-Utils broker did not return status"))
+    BrokerBridge::connect_existing().await?.status().await
 }
 
 pub async fn stop_broker() -> anyhow::Result<()> {
