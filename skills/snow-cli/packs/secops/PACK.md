@@ -11,9 +11,9 @@ All commands below are read-only and use `snow-cli-ro`.
 | SIR | `sn_si_incident` | Security Incidents (extends `task`) | `sys_id,number,short_description,state,priority,category,subcategory,assignment_group.name,assigned_to.name,affected_user.name,cmdb_ci.name,active` |
 | SIR | `sn_si_task` | Security Response Tasks | `sys_id,number,parent.number,short_description,state,assignment_group.name,assigned_to.name` |
 | SIR | `sn_ti_observable` | Threat Intelligence Observables (IP, hash, URL, domain) | `sys_id,value,type.name,finding,sighting_count` |
-| SIR | `sn_si_m2m_task_observable` | M2M linking Security Incidents to Observables | `task.number,observable.value,observable.type.name,observable.finding` |
+| SIR | `sn_ti_m2m_task_observable` | M2M linking Security Incidents to Observables | `task.number,observable.value,observable.type.name,observable.finding,context.name` |
 | VR | `sn_vul_vulnerable_item` | Vulnerable Items (VITs: CI × Vulnerability) | `sys_id,number,state,risk_rating,risk_score,cmdb_ci.name,vulnerability.id,assignment_group.name,active` |
-| VR | `sn_vul_entry` | Vulnerability catalog entries (CVEs / QIDs) | `sys_id,id,summary,cvss_base_score,severity,source` |
+| VR | `sn_vul_entry` | Vulnerability catalog entries (CVEs / QIDs) | `sys_id,id,summary,v3_base_score,v3_base_severity,normalized_severity,source` |
 | VR | `sn_vul_m2m_vul_group_item` | Remediation Tasks / Vulnerability Groups ↔ VITs | `sn_vul_vulnerability.number,sn_vul_vulnerable_item.number` |
 | Access | `sys_restricted_caller_access` | Cross-scope RCA grants (active by default in SIR!) | `source_scope.scope,target_scope.scope,source,target,operation,status` |
 
@@ -32,7 +32,7 @@ snow-cli-ro table list sn_si_task \
   --display-value both --limit 30
 
 # 3. List linked Observables (IOCs)
-snow-cli-ro table list sn_si_m2m_task_observable \
+snow-cli-ro table list sn_ti_m2m_task_observable \
   --query 'task=<sir_sys_id>' \
   --fields observable.value,observable.type.name,observable.finding --limit 50
 ```
@@ -54,7 +54,7 @@ snow-cli-ro table list sn_vul_vulnerable_item \
 # 3. Look up a CVE / vulnerability entry
 snow-cli-ro table list sn_vul_entry \
   --query 'idLIKELog4j^ORidLIKECVE-2024' \
-  --fields sys_id,id,severity,cvss_base_score,source --limit 20
+  --fields sys_id,id,normalized_severity,v3_base_score,v3_base_severity,source --limit 20
 ```
 
 ## 4. Diagnose SecOps access & RCA blocks

@@ -11,7 +11,7 @@ All commands below are read-only and use `snow-cli-ro`.
 | Flow Designer | `sys_hub_flow` | Flow / Subflow definitions | Prefer `snow-cli-ro flow show <name_or_sys_id>` first |
 | Flow Designer | `sys_hub_action_instance` | Action steps inside a flow (v1) | `sys_id,flow,action_type.name,order,comment,action_inputs` |
 | Flow Designer | `sys_hub_sub_flow_instance` | Subflow calls inside a flow | `sys_id,flow,subflow.name,order,comment` |
-| Flow Designer | `sys_flow_context` | Flow execution runs & state | `sys_id,name,flow.name,state,source_table,source_record,sys_created_on,sys_updated_on` |
+| Flow Designer | `sys_flow_context` | Flow execution runs & state | `sys_id,name,flow,state,source_table,source_record,sys_created_on,sys_updated_on` |
 | Flow Designer | `sys_flow_log` | Per-execution Flow error/diagnostic log rows | `context,level,message,operation,sys_created_on` |
 | Legacy Workflow | `wf_workflow` | Workflow header records | `sys_id,name,table,description,sys_scope` |
 | Legacy Workflow | `wf_workflow_version` | Published / checked-out versions | `sys_id,name,workflow,table,published,condition,start,sys_updated_on` |
@@ -29,12 +29,12 @@ snow-cli-ro flow show 'Change - Normal - Authorize'
 # 2. Check recent or failed runtime executions for a flow or a specific record
 snow-cli-ro table list sys_flow_context \
   --query 'source_record=<record_sys_id>' \
-  --fields sys_id,name,flow.name,state,source_table,sys_created_on,sys_updated_on \
+  --fields sys_id,name,flow,state,source_table,sys_created_on,sys_updated_on \
   --order-by -sys_created_on --limit 20
 
 snow-cli-ro table list sys_flow_context \
   --query 'state=ERROR' \
-  --fields sys_id,name,flow.name,source_table,source_record,sys_created_on \
+  --fields sys_id,name,flow,source_table,source_record,sys_created_on \
   --order-by -sys_created_on --limit 20
 
 # 3. Read execution error logs for a failed sys_flow_context
