@@ -6,17 +6,9 @@ Use when connecting to an unconfigured ServiceNow instance, checking saved `now-
 
 ## 0. Check existing profiles & `now-sdk` aliases first
 
-Before proposing new auth setup, run these read-only local checks:
+Follow [Choose the instance and account](../SKILL.md#11-choose-the-instance-and-account) before creating a profile. A verified matching profile completes discovery.
 
-```bash
-snow-cli-ro profile find --instance <instance>
-snow-cli-ro profile list
-snow-cli-ro profile sdk list
-```
-
-- If `profile sdk list` shows a matching alias with `"supported": true` (`auth_type: "basic"`), ask the user before importing it: `snow-cli-ro profile sdk import --alias <alias>`.
-- OAuth `now-sdk` aliases appear in `profile sdk list` with `"supported": false` and cannot be imported directly — set up **Option A (`--sdk-oauth`)** below instead.
-- If no profile or importable alias exists, propose **Option A (`--sdk-oauth`)** first rather than Basic auth (works with SSO/MFA, avoids passwords, needs no admin setup).
+If the user approves importing a matching Basic alias, run `snow-cli-ro profile sdk import --alias <alias>` and verify the resulting profile with `snow-cli-ro auth status --profile <name> --verify`. OAuth aliases appear as `supported: false`. Offer Option A for those aliases or when no matching alias exists.
 
 ## 1. Choose the OAuth flow
 
@@ -37,12 +29,10 @@ Instances with the ServiceNow SDK installed already ship a public OAuth client n
 
 ### Step 1: Confirm the Client ID
 
-1. In ServiceNow, open **System OAuth > Application Registry** and locate the active **ServiceNow SDK** record. Leave it unchanged.
-2. Copy its **Client ID**. The standard `@servicenow/sdk-cli` Client ID is `543e5655f77746a28228c6009a599dfb`.
-3. If you already have another working profile on that instance, you can confirm the record from the CLI (never project `client_secret`):
+Use the standard SDK client ID shown below when the instance uses the built-in ServiceNow SDK client. If the instance rejects that ID, ask the instance administrator to confirm the active record's client ID in **System OAuth > Application Registry**. With an existing authorized profile on the target instance, you can also check it with this command.
 
 ```bash
-snow-cli-ro table list oauth_entity \
+snow-cli-ro table list oauth_entity --profile <existing-profile> \
   --query 'name=ServiceNow SDK^active=true' \
   --fields sys_id,name,client_id,redirect_url,public_client,active --limit 5
 ```
@@ -84,10 +74,15 @@ For scripted stdin piping (instead of an interactive TTY prompt), pass `--code-s
 snow-cli-ro auth login --profile sdk --sdk-oauth --no-browser --code-stdin
 ```
 
-### Step 4: Verify (and optionally set default)
+### Step 4: Verify the selected profile
 
 ```bash
 snow-cli-ro auth status --profile sdk --verify
+```
+
+Check the instance and verified user. Continue using `--profile sdk`. If the user asks to make this profile the default for future commands, run the following separately.
+
+```bash
 snow-cli-ro profile default sdk
 ```
 
@@ -165,10 +160,15 @@ printf '%s' "$SNOW_CLI_CLIENT_SECRET" | \
 
 What happens: `snow-cli` binds the temporary loopback listener, opens/prints the authorization URL with PKCE S256 and `state`, receives the redirect automatically after approval (5-minute timeout), exchanges the code at `/oauth_token.do`, and stores the token set.
 
-### Step 4: Verify (and optionally set default)
+### Step 4: Verify the selected profile
 
 ```bash
 snow-cli-ro auth status --profile dev-oauth --verify
+```
+
+Check the instance and verified user. Continue using `--profile dev-oauth`. If the user asks to make this profile the default for future commands, run the following separately.
+
+```bash
 snow-cli-ro profile default dev-oauth
 ```
 

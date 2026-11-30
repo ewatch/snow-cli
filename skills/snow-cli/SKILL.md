@@ -57,9 +57,15 @@ Full binary only (not in `snow-cli-ro`, not pre-approved): `snow-cli script run 
 stderr JSON: `{"error":{"code","message","class","retry"}}`, plus `status` for HTTP errors and `detail`/`issues` when the CLI has more context. Branch on `code`: `INVALID_TABLE`, `RECORD_NOT_FOUND`, `UNAUTHORIZED` (401), `FORBIDDEN`/`ACL_DENIED` (403), `POLICY_DENIED`, `SERVER_ERROR`. `retry: safe_reads_only` (500, 429, timeouts): a read may be retried after a pause; `never`: fix the input; `manual_review` (`SCRIPT_EXECUTION_FAILED`, `IMPORT_RECORD_ERRORS`, `IMPORT_SET_ROW_ERRORS`, `SESSION_SWITCH_UNCERTAIN`, `GRAPHQL_ERROR`): the command may already have changed records, so inspect them and do not re-run it; `unknown`: never replay blindly.
 Exit: 0 ok · 1 command/script failure · 2 usage/validation/profile config (usage errors are plain text listing valid options) · 3 local credentials · 4 HTTP 404 · 5 other API/HTTP incl. 400/401/403 · 6 local I/O · 7 read-only policy.
 
-## 11. Identity, discovery & OAuth setup
-`snow-cli-ro auth status --verify` checks `instance`, `username`, `verified`, `verified_user`, `latency_ms`, and best-effort `build` (without `--verify`, it only checks local credential presence).
-Unconfigured instance: run `snow-cli-ro profile find --instance <host>`, `snow-cli-ro profile list`, and `snow-cli-ro profile sdk list` (saved `now-sdk` aliases). Do **not** probe login pages with a browser or run `snu check-connection` unless asked; read [references/oauth-setup.md](references/oauth-setup.md) and prefer `--sdk-oauth` (or `profile sdk import` for a Basic `now-sdk` alias) over Basic auth.
+## 11. Choose the instance and account
+When a request names an instance, resolve it before the first instance read. Run `snow-cli-ro profile find --instance <host>` with the supplied instance name, host, or URL. Use `profile list` if the user needs help identifying the instance.
+
+| Discovery result | Next step |
+|---|---|
+| One matching profile | Run `snow-cli-ro auth status --profile <name> --verify`. Check the returned instance, `verified`, and `verified_user` against the request. On success, use `--profile <name>` on every instance command for the task. |
+| Several matches | Select the explicitly requested profile if present. Otherwise show the matching profile names and ask which account to use. Verify the selected profile as above. |
+| Verification fails | For missing credentials or a 401, offer login for the selected profile. For a timeout, check connectivity. For a 403, check access to the identity endpoint. Keep the requested target throughout. |
+| `PROFILE_NOT_FOUND` or `CONFIG_NOT_FOUND` | Run `snow-cli-ro profile sdk list`. Offer to import a matching supported Basic alias, then verify the imported profile. With no usable alias, offer SDK OAuth using the [setup guide](references/oauth-setup.md). |
 
 ## 12. More (see `--help`)
 `domain status|list|inspect|table <t> --counts` and `--with-domain` on reads (domain separation); `scope list|inspect|inventory`; `attachment list <table> <sys_id>`; `data export`; `seed plan|apply|cleanup` (tracked test data); `snu` (SN-Utils browser-session bridge).
