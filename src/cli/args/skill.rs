@@ -5,9 +5,10 @@ pub enum SkillTarget {
     Codex,
     Claude,
     Agents,
+    Opencode,
 }
 
-const SKILL_AFTER_HELP: &str = "Examples:\n  snow-cli skill install --bundled --target claude\n  snow-cli skill install --bundled --target claude --pack itsm --dry-run\n  snow-cli skill install ./skills/snow-cli --target-dir ./.codex/skills --pack itsm\n  snow-cli skill install https://ewatch.github.io/snow-cli/skills/snow-cli/skill.toml --target codex --all-packs\n\nNotes:\n  - --bundled installs the skill embedded in this snow-cli binary (works offline, matches CLI version).\n  - URL sources point to a skill.toml manifest. Listed files are fetched relative to that manifest URL.\n  - Installation validates manifest paths, declared SHA-256 digests (transfer integrity, not signature authenticity), and symlink safety.\n  - Re-installing prunes unmodified files from previously installed packs that are no longer selected; pass --force to overwrite or remove locally edited files.";
+const SKILL_AFTER_HELP: &str = "Examples:\n  snow-cli skill install --bundled --target claude\n  snow-cli skill install --bundled --target opencode --all-packs\n  snow-cli skill install --bundled --target claude --pack itsm --dry-run\n  snow-cli skill install ./skills/snow-cli --target-dir ./.codex/skills --pack itsm\n  snow-cli skill install https://ewatch.github.io/snow-cli/skills/snow-cli/skill.toml --target codex --all-packs\n\nNotes:\n  - --bundled installs the skill embedded in this snow-cli binary (works offline, matches CLI version).\n  - URL sources point to a skill.toml manifest. Listed files are fetched relative to that manifest URL.\n  - Installation validates manifest paths, declared SHA-256 digests (transfer integrity, not signature authenticity), and symlink safety.\n  - Re-installing prunes unmodified files from previously installed packs that are no longer selected; pass --force to overwrite or remove locally edited files.";
 // --- Skill ---
 
 #[derive(Args, Debug)]
@@ -41,7 +42,7 @@ pub enum SkillCommands {
         #[arg(long)]
         target_dir: Option<std::path::PathBuf>,
 
-        /// Known agent target root (codex, claude, or agents). Use --target-dir for custom paths
+        /// Known agent target root (codex, claude, agents, or opencode). Use --target-dir for custom paths
         #[arg(long, value_enum)]
         target: Option<SkillTarget>,
 

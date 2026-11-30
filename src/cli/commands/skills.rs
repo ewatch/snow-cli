@@ -117,6 +117,8 @@ struct InstallResult {
     packs: Vec<String>,
     files: Vec<InstalledFile>,
     lockfile: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +341,19 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
         write_install_file(&install_dir, LOCK_FILE, lock_text.as_bytes(), false)?;
     }
 
+    let mut warnings = Vec::new();
+    if let Some(warning) = version_skew_warning(
+        bundle.manifest.version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    ) {
+        tracing::warn!(
+            manifest_version = bundle.manifest.version.as_deref().unwrap_or(""),
+            cli_version = env!("CARGO_PKG_VERSION"),
+            "{warning}"
+        );
+        warnings.push(warning);
+    }
+
     Ok(InstallResult {
         status: if options.dry_run {
             "dry_run"
@@ -353,6 +368,7 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
         packs: selected_packs.into_iter().collect(),
         files: reported_files,
         lockfile: install_dir.join(LOCK_FILE).to_string_lossy().into_owned(),
+        warnings,
     })
 }
 
@@ -983,22 +999,74 @@ fn pack_name_for_path(path: &str) -> Option<String> {
 }
 
 fn target_root(target: &SkillTarget) -> anyhow::Result<PathBuf> {
-    let home = home_dir()?;
-    Ok(match target {
-        SkillTarget::Codex => home.join(".codex").join("skills"),
-        SkillTarget::Claude => home.join(".claude").join("skills"),
-        SkillTarget::Agents => home.join(".agents").join("skills"),
-    })
+    target_root_with_env(target, |name| std::env::var_os(name))
 }
 
-fn home_dir() -> anyhow::Result<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME") {
+fn target_root_with_env(
+    target: &SkillTarget,
+    env_var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> anyhow::Result<PathBuf> {
+    match target {
+        SkillTarget::Opencode => {
+            if let Some(xdg) = env_var("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| !path.as_os_str().is_empty() && path.is_absolute())
+            {
+                return Ok(xdg.join("opencode").join("skills"));
+            }
+            let home = home_dir_with_env(&env_var)?;
+            Ok(home.join(".config").join("opencode").join("skills"))
+        }
+        SkillTarget::Codex => Ok(home_dir_with_env(&env_var)?.join(".codex").join("skills")),
+        SkillTarget::Claude => Ok(home_dir_with_env(&env_var)?.join(".claude").join("skills")),
+        SkillTarget::Agents => Ok(home_dir_with_env(&env_var)?.join(".agents").join("skills")),
+    }
+}
+
+fn home_dir_with_env(
+    env_var: &impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> anyhow::Result<PathBuf> {
+    if let Some(home) = env_var("HOME").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(home));
     }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
+    if let Some(home) = env_var("USERPROFILE").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(home));
     }
     bail!("Could not determine home directory for --target. Use --target-dir instead.");
+}
+
+fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn version_skew_warning(manifest_version: Option<&str>, cli_version: &str) -> Option<String> {
+    let manifest_version = manifest_version?.trim();
+    if manifest_version.is_empty() || manifest_version == cli_version {
+        return None;
+    }
+
+    match (
+        parse_semver_triple(manifest_version),
+        parse_semver_triple(cli_version),
+    ) {
+        (Some(manifest_triple), Some(cli_triple)) if manifest_triple > cli_triple => Some(format!(
+            "Skill bundle version {manifest_version} is newer than this snow-cli binary ({cli_version}); some documented commands or flags may not be available. Upgrade snow-cli or install the matching bundle with `snow-cli skill install --bundled`."
+        )),
+        (Some(manifest_triple), Some(cli_triple)) if manifest_triple < cli_triple => Some(format!(
+            "Skill bundle version {manifest_version} is older than this snow-cli binary ({cli_version}); consider installing the matching bundle with `snow-cli skill install --bundled`."
+        )),
+        _ => Some(format!(
+            "Skill bundle version {manifest_version} differs from this snow-cli binary ({cli_version}); consider installing the matching bundle with `snow-cli skill install --bundled`."
+        )),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1076,5 +1144,37 @@ mod tests {
     fn default_name_uses_last_path_segment() {
         assert_eq!(default_install_name("snow/snow-cli"), "snow-cli");
         assert_eq!(default_install_name("snow-cli"), "snow-cli");
+    }
+
+    #[test]
+    fn opencode_target_root_uses_xdg_config_home_or_home_dot_config() {
+        let with_xdg = target_root_with_env(&SkillTarget::Opencode, |name| match name {
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("/tmp/custom-xdg")),
+            "HOME" => Some(std::ffi::OsString::from("/tmp/home")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(with_xdg, PathBuf::from("/tmp/custom-xdg/opencode/skills"));
+
+        let fallback = target_root_with_env(&SkillTarget::Opencode, |name| match name {
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("relative/ignored")),
+            "HOME" => Some(std::ffi::OsString::from("/tmp/home")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(fallback, PathBuf::from("/tmp/home/.config/opencode/skills"));
+    }
+
+    #[test]
+    fn version_skew_warning_detects_newer_older_and_matching_versions() {
+        assert!(version_skew_warning(None, "0.12.0").is_none());
+        assert!(version_skew_warning(Some("0.12.0"), "0.12.0").is_none());
+
+        let newer = version_skew_warning(Some("99.0.0"), "0.12.0").unwrap();
+        assert!(newer.contains("newer"), "{newer}");
+        assert!(newer.contains("--bundled"), "{newer}");
+
+        let older = version_skew_warning(Some("0.8.0"), "0.12.0").unwrap();
+        assert!(older.contains("older"), "{older}");
     }
 }

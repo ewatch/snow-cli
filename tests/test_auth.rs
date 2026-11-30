@@ -820,3 +820,95 @@ async fn test_auth_login_authorization_code_default_uses_loopback_callback() {
         authorize["code_challenge"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_auth_status_reports_cli_version_credential_store_and_path_skew_warnings() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, config_path) = api_key_config("http://127.0.0.1:1");
+    let dir_a = dir.path().join("local-bin");
+    let dir_b = dir.path().join("brew-bin");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    for path in [dir_a.join("snow-cli"), dir_b.join("snow-cli-ro")] {
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
+
+    let synthetic_path = std::env::join_paths([&dir_a, &dir_b]).unwrap();
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .env("SNOW_CLI_CREDENTIAL_STORE", "file")
+        .env("PATH", &synthetic_path)
+        .args(["--instance", "http://127.0.0.1:1", "auth", "status"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("different directories on PATH"));
+
+    let status = stdout_json(assert.get_output());
+    assert_eq!(status["cli_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["credential_store"], "file");
+    let warnings = status["warnings"]
+        .as_array()
+        .expect("warnings should be present for split PATH binaries");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("different directories")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn test_missing_credential_emits_legacy_keychain_vault_mismatch_hint() {
+    let (dir, config_path) = common::create_temp_config(
+        r#"
+default_profile = "dev"
+credential_store = "legacy-keychain"
+
+[profiles.dev]
+instance = "http://127.0.0.1:1"
+auth_method = "api_key"
+"#,
+    );
+    // Create a vault file on disk alongside legacy-keychain config.
+    std::fs::write(dir.path().join("credentials.enc"), b"dummy-vault").unwrap();
+    let empty_keychain = dir.path().join("empty-keychain.json");
+
+    let status_assert = cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &empty_keychain)
+        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+        .env_remove("SNOW_CLI_API_TOKEN")
+        .args(["auth", "status"])
+        .assert()
+        .success();
+    let status = stdout_json(status_assert.get_output());
+    assert_eq!(status["credential_store"], "legacy-keychain");
+    assert_eq!(status["credentials_present"], false);
+    assert!(
+        status["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("profile storage status")),
+        "{status}"
+    );
+
+    // Missing credential during API call appends the same actionable hint.
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &empty_keychain)
+        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+        .env_remove("SNOW_CLI_API_TOKEN")
+        .args(["api", "get", "/api/now/table/incident"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("\"code\":\"AUTH_FAILED\""))
+        .stderr(predicate::str::contains("profile storage status"));
+}

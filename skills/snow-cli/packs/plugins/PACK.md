@@ -78,8 +78,9 @@ Do not assume installation succeeded when `POST` returns (`status: "0"` / `Pendi
 
 ```bash
 # 1. Poll CI/CD progress until terminal ("0" Pending, "1" Running, "2" Successful, "3" Failed, "4" Canceled)
-#    In zsh polling loops, avoid `$status` (read-only built-in); use e.g. `$cicd_status`.
-snow-cli-ro api get /api/sn_cicd/progress/<progress_id>
+#    --preset cicd expands to --until result.status=2,3,4 --fail-on result.status=3,4 --progress-field result.percent_complete
+snow-cli-ro api poll /api/sn_cicd/progress/<progress_id> --preset cicd --interval-secs 10 --max-wait-secs 900
+#    Or fetch a single snapshot / batch results payload directly:
 snow-cli-ro api get /api/sn_cicd/app/batch/results/<result_id>
 
 #    Cross-check actual plugin activation state in v_plugin after batch completion

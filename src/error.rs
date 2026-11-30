@@ -75,6 +75,23 @@ pub struct ImportSetRowError {
     pub count: usize,
 }
 
+/// Polling an async API endpoint matched a configured failure condition or
+/// exceeded `--max-wait-secs`.
+#[derive(Debug, Error)]
+pub enum PollError {
+    /// The polled response matched `--fail-on`; the final response body has
+    /// already been written to stdout for inspection.
+    #[error(
+        "Poll matched failure condition on '{field}' (value '{value}'); inspect stdout response for details"
+    )]
+    Failed { field: String, value: String },
+    /// The polled endpoint did not match `--until` within `--max-wait-secs`.
+    #[error(
+        "Poll timed out after {max_wait_secs}s ({attempts} attempt(s)) before matching --until condition"
+    )]
+    Timeout { max_wait_secs: u64, attempts: u64 },
+}
+
 /// Stable, additive classification independent of individual service error codes.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -344,6 +361,16 @@ fn known_error_output_and_exit_code(error: &anyhow::Error) -> Option<(ErrorOutpu
                 ErrorClass::Command,
                 RetryAdvice::ManualReview,
             ),
+            1,
+        ));
+    }
+    if let Some(error) = error.downcast_ref::<PollError>() {
+        let (code, retry) = match error {
+            PollError::Failed { .. } => ("POLL_FAILED", RetryAdvice::ManualReview),
+            PollError::Timeout { .. } => ("POLL_TIMEOUT", RetryAdvice::SafeReadsOnly),
+        };
+        return Some((
+            ErrorOutput::new(code, &error.to_string(), ErrorClass::Command, retry),
             1,
         ));
     }

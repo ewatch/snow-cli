@@ -1077,6 +1077,8 @@ async fn handle_status(
         .active_profile(Some(profile_name))
         .ok_or_else(|| anyhow::anyhow!("{}", config.profile_not_found_message(profile_name)))?;
 
+    let resolved_store = crate::config::vault::resolve_mode()?;
+
     let mut result = serde_json::Map::new();
     result.insert("profile".into(), profile_name.into());
     result.insert(
@@ -1086,6 +1088,11 @@ async fn handle_status(
     result.insert(
         "auth_method".into(),
         serde_json::to_value(&profile.auth_method)?,
+    );
+    result.insert("cli_version".into(), env!("CARGO_PKG_VERSION").into());
+    result.insert(
+        "credential_store".into(),
+        resolved_store.mode.as_str().into(),
     );
 
     // Browser-session auth is special: credentials are never stored; the env var is checked instead.
@@ -1120,6 +1127,22 @@ async fn handle_status(
     // about whether the instance accepts it. `--verify` reports `verified`.
     result.insert("credentials_present".into(), credentials_present.into());
     result.insert("username".into(), serde_json::to_value(&profile.username)?);
+
+    let mut warnings = detect_path_binary_warnings(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    );
+    if !credentials_present
+        && let Some(hint) = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+    {
+        warnings.push(hint.trim().to_string());
+    }
+    if !warnings.is_empty() {
+        for warning in &warnings {
+            tracing::warn!("{warning}");
+        }
+        result.insert("warnings".into(), serde_json::to_value(&warnings)?);
+    }
 
     if !verify {
         return output::print_output(&result, format);
@@ -1167,6 +1190,123 @@ fn verification_error_code(error: &anyhow::Error) -> String {
         .map_or_else(|| "REQUEST_FAILED".to_string(), |api| api.code.clone())
 }
 
+#[cfg(windows)]
+const CLI_BINARY_NAME: &str = "snow-cli.exe";
+#[cfg(not(windows))]
+const CLI_BINARY_NAME: &str = "snow-cli";
+
+#[cfg(windows)]
+const RO_BINARY_NAME: &str = "snow-cli-ro.exe";
+#[cfg(not(windows))]
+const RO_BINARY_NAME: &str = "snow-cli-ro";
+
+#[cfg(unix)]
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .ok()
+        .is_some_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &std::path::Path) -> bool {
+    std::fs::metadata(path)
+        .ok()
+        .is_some_and(|meta| meta.is_file())
+}
+
+fn find_binaries_on_path(
+    path_env: &std::ffi::OsStr,
+    binary_name: &str,
+) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let mut found: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    for dir in std::env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(binary_name);
+        if !is_executable_file(&candidate) {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+        if !found.iter().any(|(_, existing)| existing == &canonical) {
+            found.push((candidate, canonical));
+        }
+    }
+    found
+}
+
+/// Detect shadowed or split `snow-cli` / `snow-cli-ro` installations on `PATH`
+/// using filesystem checks only (no subprocesses).
+fn detect_path_binary_warnings(
+    current_exe: Option<&std::path::Path>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Vec<String> {
+    let Some(path_env) = path_env else {
+        return Vec::new();
+    };
+
+    let cli_hits = find_binaries_on_path(path_env, CLI_BINARY_NAME);
+    let ro_hits = find_binaries_on_path(path_env, RO_BINARY_NAME);
+    let mut warnings = Vec::new();
+
+    match (cli_hits.first(), ro_hits.first()) {
+        (Some((cli_raw, cli_canon)), Some((ro_raw, ro_canon))) => {
+            if cli_canon.parent() != ro_canon.parent() {
+                warnings.push(format!(
+                    "Sibling binaries resolve to different directories on PATH (snow-cli: {}, snow-cli-ro: {}); one may be an older shadowed install using a different credential store. Remove stale copies so both binaries come from the same release.",
+                    cli_raw.display(),
+                    ro_raw.display()
+                ));
+            }
+        }
+        (Some((cli_raw, cli_canon)), None) => {
+            if let Some(exe) = current_exe
+                && exe.file_name().and_then(|n| n.to_str()) == Some(RO_BINARY_NAME)
+            {
+                let exe_canon = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+                if exe_canon.parent() != cli_canon.parent() {
+                    warnings.push(format!(
+                        "Running snow-cli-ro ({}) from a different directory than snow-cli on PATH ({}); one may be an older shadowed install. Ensure both binaries come from the same release.",
+                        exe.display(),
+                        cli_raw.display()
+                    ));
+                }
+            }
+        }
+        (None, Some((ro_raw, ro_canon))) => {
+            if let Some(exe) = current_exe
+                && exe.file_name().and_then(|n| n.to_str()) == Some(CLI_BINARY_NAME)
+            {
+                let exe_canon = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+                if exe_canon.parent() != ro_canon.parent() {
+                    warnings.push(format!(
+                        "Running snow-cli ({}) from a different directory than snow-cli-ro on PATH ({}); one may be an older shadowed install. Ensure both binaries come from the same release.",
+                        exe.display(),
+                        ro_raw.display()
+                    ));
+                }
+            }
+        }
+        (None, None) => {}
+    }
+
+    for (label, hits) in [("snow-cli", &cli_hits), ("snow-cli-ro", &ro_hits)] {
+        if hits.len() > 1 {
+            let paths = hits
+                .iter()
+                .map(|(raw, _)| raw.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            warnings.push(format!(
+                "Multiple {label} binaries found on PATH ({paths}); the first entry shadows later installs and may differ in CLI version or credential store."
+            ));
+        }
+    }
+
+    warnings
+}
+
 /// `auth token` — Print the stored credential to stdout for piping.
 ///
 /// This is useful for integrating with other tools:
@@ -1196,8 +1336,10 @@ async fn handle_token(profile_name: &str, reveal: bool) -> anyhow::Result<()> {
         crate::config::profile::AuthMethod::Basic => {
             let credential =
                 credentials::get_credential(profile_name, "password")?.ok_or_else(|| {
+                    let hint = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+                        .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
-                        "No credentials stored for profile '{profile_name}'. Run `snow-cli auth login --profile {profile_name}` first."
+                        "No credentials stored for profile '{profile_name}'. Run `snow-cli auth login --profile {profile_name}` first.{hint}"
                     ))
                 })?;
             let username = profile.username.as_deref().unwrap_or("");
@@ -1237,8 +1379,10 @@ async fn handle_token(profile_name: &str, reveal: bool) -> anyhow::Result<()> {
             let primary_cred_type = credentials::credential_type_for_auth(&profile.auth_method);
             let credential = credentials::get_credential(profile_name, primary_cred_type)?
                 .ok_or_else(|| {
+                    let hint = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+                        .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
-                        "No credentials stored for profile '{profile_name}'. Run `snow-cli auth login --profile {profile_name}` first."
+                        "No credentials stored for profile '{profile_name}'. Run `snow-cli auth login --profile {profile_name}` first.{hint}"
                     ))
                 })?;
             write_token_stdout(&credential)?;
@@ -1626,5 +1770,61 @@ mod tests {
 
         let code = server.await.unwrap().unwrap();
         assert_eq!(code, "real-code");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_detect_path_binary_warnings_flags_split_and_duplicate_installs() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let cellar = temp.path().join("cellar/bin");
+        let brew_bin = temp.path().join("homebrew/bin");
+        let local_bin = temp.path().join("local/bin");
+        std::fs::create_dir_all(&cellar).unwrap();
+        std::fs::create_dir_all(&brew_bin).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+
+        let make_exec = |path: &std::path::Path| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            let mut perms = std::fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(path, perms).unwrap();
+        };
+
+        make_exec(&cellar.join(CLI_BINARY_NAME));
+        make_exec(&cellar.join(RO_BINARY_NAME));
+        symlink(cellar.join(CLI_BINARY_NAME), brew_bin.join(CLI_BINARY_NAME)).unwrap();
+        symlink(cellar.join(RO_BINARY_NAME), brew_bin.join(RO_BINARY_NAME)).unwrap();
+
+        // Single consistent symlinked install (Homebrew style) -> no warnings.
+        let clean_path = std::env::join_paths([&brew_bin, &brew_bin]).unwrap();
+        assert!(
+            detect_path_binary_warnings(
+                Some(&brew_bin.join(RO_BINARY_NAME)),
+                Some(clean_path.as_os_str())
+            )
+            .is_empty()
+        );
+
+        // Stale ~/.local/bin/snow-cli shadowing Homebrew snow-cli while snow-cli-ro comes from Homebrew.
+        make_exec(&local_bin.join(CLI_BINARY_NAME));
+        let shadowed_path = std::env::join_paths([&local_bin, &brew_bin]).unwrap();
+        let warnings = detect_path_binary_warnings(
+            Some(&brew_bin.join(RO_BINARY_NAME)),
+            Some(shadowed_path.as_os_str()),
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Sibling binaries resolve to different directories")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Multiple snow-cli binaries found on PATH")),
+            "{warnings:?}"
+        );
     }
 }

@@ -2,14 +2,14 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 use crate::cli::args::{
-    AUTH_LOGIN_AFTER_HELP, ApiArgs, ApiCommands, ApiGetArgs, AttachmentArgs, AttachmentCommands,
-    AttachmentDownloadArgs, AttachmentListArgs, AuthArgs, AuthCommands, AuthLoginBaseArgs,
-    AuthStatusArgs, CodesearchArgs, Commands, ConfigArgs, ConfigCommands, DATA_EXPORT_AFTER_HELP,
-    DomainArgs, DomainCommands, DomainInspectArgs, DomainListArgs, FlowArgs, IncludeArgs,
-    OutputFormat, PROFILE_INIT_AFTER_HELP, ProfileDeleteArgs, ProfileFindArgs, ProfileInitArgs,
-    ProfileOutputArgs, ProfileSdkArgs, ProfileSdkCommands, ProfileSdkImportArgs,
-    ProfileStorageArgs, ProfileStorageCommands, ProfileUpsertArgs, ProfileUseArgs,
-    READ_ONLY_API_AFTER_HELP, READ_ONLY_AUTH_AFTER_HELP, READ_ONLY_DATA_AFTER_HELP,
+    AUTH_LOGIN_AFTER_HELP, ApiArgs, ApiCommands, ApiGetArgs, ApiPollArgs, AttachmentArgs,
+    AttachmentCommands, AttachmentDownloadArgs, AttachmentListArgs, AuthArgs, AuthCommands,
+    AuthLoginBaseArgs, AuthStatusArgs, CodesearchArgs, Commands, ConfigArgs, ConfigCommands,
+    DATA_EXPORT_AFTER_HELP, DomainArgs, DomainCommands, DomainInspectArgs, DomainListArgs,
+    FlowArgs, IncludeArgs, OutputFormat, PROFILE_INIT_AFTER_HELP, ProfileDeleteArgs,
+    ProfileFindArgs, ProfileInitArgs, ProfileOutputArgs, ProfileSdkArgs, ProfileSdkCommands,
+    ProfileSdkImportArgs, ProfileStorageArgs, ProfileStorageCommands, ProfileUpsertArgs,
+    ProfileUseArgs, READ_ONLY_API_AFTER_HELP, READ_ONLY_AUTH_AFTER_HELP, READ_ONLY_DATA_AFTER_HELP,
     READ_ONLY_DATA_EXPORT_PACKAGE_AFTER_HELP, READ_ONLY_DOMAIN_AFTER_HELP,
     READ_ONLY_GLOBAL_OPTIONS_FOOTER, READ_ONLY_PROFILE_AFTER_HELP, READ_ONLY_SCOPE_AFTER_HELP,
     READ_ONLY_SEED_AFTER_HELP, READ_ONLY_SNU_AFTER_HELP, READ_ONLY_TABLE_AFTER_HELP,
@@ -447,6 +447,9 @@ pub struct ReadOnlyApiArgs {
 pub enum ReadOnlyApiCommands {
     /// Send a GET request
     Get(ApiGetArgs),
+
+    /// Poll a GET endpoint until a JSON field reaches a terminal value
+    Poll(ApiPollArgs),
 }
 
 // --- SN-Utils ---
@@ -623,6 +626,7 @@ impl ReadOnlyCommands {
             Self::Api(args) => Commands::Api(ApiArgs {
                 command: match args.command {
                     ReadOnlyApiCommands::Get(get) => ApiCommands::Get(get),
+                    ReadOnlyApiCommands::Poll(poll) => ApiCommands::Poll(poll),
                 },
             }),
             Self::Codesearch(args) => Commands::Codesearch(args),

@@ -11,6 +11,7 @@ All `api` subcommands also accept the global flags from the [command overview](/
 ## Supported verbs
 
 - `api get <path>`
+- `api poll <path>`
 - `api post <path>`
 - `api put <path>`
 - `api delete <path>`
@@ -19,19 +20,22 @@ All `api` subcommands also accept the global flags from the [command overview](/
 
 ```text
 /api/now/table/incident?sysparm_limit=1
+/api/sn_cicd/progress/<progress_id>
 /api/x_myapp/status
 ```
 
 ## Common options
 
 - `-H, --header 'Key: Value'`: add a custom header; repeat the flag to send multiple headers
-- `--data <body>`: request body for `post` and `put`
+- `--data <body>`: request body for `post` and `put` (inline string, `@<file>`, or `-` for stdin)
 
 Examples:
 
 ```bash
 snow-cli api get /api/now/table/incident?sysparm_limit=1
+snow-cli-ro api poll /api/sn_cicd/progress/<progress_id> --preset cicd
 snow-cli api post /api/x_myapp/action --data '{"dry_run":true}'
+snow-cli api post /api/x_myapp/action --data @payload.json
 snow-cli api put /api/x_myapp/config --data '{"enabled":true}'
 snow-cli api delete /api/x_myapp/config/abc123
 snow-cli api get /api/x_myapp/status -H 'X-Trace-Id: abc123'
@@ -46,6 +50,25 @@ snow-cli api get <path> [-H 'Key: Value']
 ```
 
 Use this for read-only endpoints.
+
+## `api poll <path>`
+
+Repeatedly send GET requests until a dotted JSON field matches a terminal value. Available in both `snow-cli` and `snow-cli-ro` (method-override headers are blocked in read-only mode).
+
+```bash
+snow-cli-ro api poll <path> --until <field=val1,val2,...> [options]
+snow-cli-ro api poll /api/sn_cicd/progress/<progress_id> --preset cicd
+```
+
+Options:
+
+- `--until <field=val1,val2,...>`: required unless `--preset` is set; dotted JSON path and comma-separated terminal scalar values (strings, numbers, booleans, or `null`)
+- `--fail-on <field=val1,val2,...>`: optional failure condition; when matched, prints the final response to stdout and exits `1` with `POLL_FAILED`
+- `--preset cicd`: expands to `--until result.status=2,3,4 --fail-on result.status=3,4 --progress-field result.percent_complete` (explicit flags override preset defaults)
+- `--interval-secs <n>`: seconds between polls (default `5`, minimum `1`)
+- `--max-wait-secs <n>`: total wait budget in seconds before exiting `1` with `POLL_TIMEOUT` (default `600`, minimum `1`; distinct from per-request `--timeout-secs`)
+- `--progress-field <field>`: optional dotted JSON field reported on stderr/spinner whenever its value changes
+- `-H, --header 'Key: Value'`: custom headers (repeatable)
 
 ## `api post <path>`
 

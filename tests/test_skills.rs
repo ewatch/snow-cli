@@ -1036,3 +1036,102 @@ fn help_example_local_skill_install_succeeds_in_both_binaries() {
         );
     }
 }
+
+#[test]
+fn skill_install_opencode_target_respects_xdg_and_default_config_dir() {
+    let temp = tempdir().unwrap();
+    let home = temp.path().join("home");
+    let xdg = temp.path().join("xdg");
+    let bundle = temp.path().join("bundle");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(
+        bundle.join("skill.toml"),
+        format!(
+            "name = \"snow/snow-cli\"\nversion = \"{}\"\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    fs::write(bundle.join("SKILL.md"), "# snow-cli\n").unwrap();
+
+    // Without XDG_CONFIG_HOME -> ~/.config/opencode/skills/snow-cli
+    cargo_bin_cmd!("snow-cli")
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .args([
+            "skill",
+            "install",
+            bundle.to_str().unwrap(),
+            "--target",
+            "opencode",
+        ])
+        .assert()
+        .success();
+    assert!(
+        home.join(".config/opencode/skills/snow-cli/SKILL.md")
+            .exists()
+    );
+
+    // With XDG_CONFIG_HOME -> $XDG_CONFIG_HOME/opencode/skills/snow-cli
+    cargo_bin_cmd!("snow-cli")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .args([
+            "skill",
+            "install",
+            bundle.to_str().unwrap(),
+            "--target",
+            "opencode",
+        ])
+        .assert()
+        .success();
+    assert!(xdg.join("opencode/skills/snow-cli/SKILL.md").exists());
+}
+
+#[test]
+fn skill_install_warns_on_manifest_version_skew_and_is_silent_when_matching() {
+    let temp = tempdir().unwrap();
+    let bundle = temp.path().join("bundle");
+    let target = temp.path().join("target");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(
+        bundle.join("skill.toml"),
+        "name = \"snow/snow-cli\"\nversion = \"99.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(bundle.join("SKILL.md"), "# snow-cli\n").unwrap();
+
+    let skew_assert = cargo_bin_cmd!("snow-cli")
+        .args([
+            "skill",
+            "install",
+            bundle.to_str().unwrap(),
+            "--target-dir",
+            target.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("99.0.0"));
+    let skew_json: Value = serde_json::from_slice(&skew_assert.get_output().stdout).unwrap();
+    let warnings = skew_json["warnings"]
+        .as_array()
+        .expect("warnings array should be present on version skew");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().unwrap().contains("99.0.0"));
+    assert!(warnings[0].as_str().unwrap().contains("--bundled"));
+
+    // Bundled install matches CARGO_PKG_VERSION -> no warnings field.
+    let bundled_target = temp.path().join("bundled-target");
+    let bundled_assert = cargo_bin_cmd!("snow-cli")
+        .args([
+            "skill",
+            "install",
+            "--bundled",
+            "--target-dir",
+            bundled_target.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let bundled_json: Value = serde_json::from_slice(&bundled_assert.get_output().stdout).unwrap();
+    assert!(bundled_json.get("warnings").is_none());
+}

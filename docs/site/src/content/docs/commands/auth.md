@@ -134,11 +134,19 @@ Sample output when credentials are stored:
   "profile": "dev",
   "instance": "https://dev.service-now.com",
   "auth_method": "basic",
+  "cli_version": "0.12.0",
+  "credential_store": "keyring",
   "credential_types": ["password"],
   "credentials_present": true,
   "username": "admin"
 }
 ```
+
+`cli_version` and `credential_store` identify the running binary version and
+active credential backend (`keyring`, `file`, `env`, or `legacy-keychain`).
+When shadowed or split `snow-cli` / `snow-cli-ro` binaries are detected on
+`PATH`, or when `legacy-keychain` is active while `credentials.enc` exists on
+disk, an additive `warnings` array is included (and logged to stderr).
 
 `credentials_present` only confirms that credentials are available in the
 keychain or environment. It does **not** prove the instance accepts them.
