@@ -7,6 +7,13 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
+- Added `api poll` to wait for a JSON response field with a deadline, progress reporting, and a ServiceNow CI/CD preset.
+- Added the OpenCode skill installation target and `skill uninstall` with dry-run support and protection for locally edited files.
+- Improved multi-word table discovery, profile and binary-version diagnostics, request body input from files or stdin, and SN-Utils verification.
+- Updated domain packs and documented how to select and verify the requested instance and account.
+
 ## [0.12.0] - 2026-11-27
 
 ### Security

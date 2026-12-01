@@ -182,3 +182,12 @@ snow-cli-ro profile default dev-oauth
 - **Non-TTY error with `--sdk-oauth`:** Running `--sdk-oauth` from a non-interactive shell fails unless `--code-stdin` is passed; run `auth login` directly in an interactive terminal.
 - **Switching from confidential to public PKCE:** Omitting `--client-secret` / `--client-secret-stdin` on a subsequent authorization-code login automatically deletes any stale stored `client_secret` for that profile.
 - **Inspecting tokens:** `snow-cli auth token --profile dev-oauth` (full binary only) prints the current short-lived access token for piping to other tools; `snow-cli-ro` intentionally omits `auth token`.
+
+## Profile discovery outcomes
+
+| Discovery result | Next step |
+|---|---|
+| One matching profile | Run `snow-cli-ro auth status --profile <name> --verify`. Check the returned instance, `verified`, and `verified_user` against the request. On success, use `--profile <name>` on every instance command for the task. |
+| Several matches | Select the explicitly requested profile if present. Otherwise show the matching profile names and ask which account to use. Verify the selected profile as above. |
+| Verification fails | For missing credentials or a 401, offer login for the selected profile. For a timeout, check connectivity. For a 403, check access to the identity endpoint. Keep the requested target throughout. |
+| `PROFILE_NOT_FOUND` or `CONFIG_NOT_FOUND` | Run `snow-cli-ro profile sdk list`. Offer to import a matching supported Basic alias, then verify the imported profile. With no usable alias, offer SDK OAuth using the [setup guide](references/oauth-setup.md). |

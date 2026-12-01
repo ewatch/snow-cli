@@ -60,31 +60,26 @@ Exit: 0 ok · 1 command/script failure · 2 usage/validation/profile config (usa
 ## 11. Choose the instance and account
 When a request names an instance, resolve it before the first instance read. Run `snow-cli-ro profile find --instance <host>` with the supplied instance name, host, or URL. Use `profile list` if the user needs help identifying the instance.
 
-| Discovery result | Next step |
-|---|---|
-| One matching profile | Run `snow-cli-ro auth status --profile <name> --verify`. Check the returned instance, `verified`, and `verified_user` against the request. On success, use `--profile <name>` on every instance command for the task. |
-| Several matches | Select the explicitly requested profile if present. Otherwise show the matching profile names and ask which account to use. Verify the selected profile as above. |
-| Verification fails | For missing credentials or a 401, offer login for the selected profile. For a timeout, check connectivity. For a 403, check access to the identity endpoint. Keep the requested target throughout. |
-| `PROFILE_NOT_FOUND` or `CONFIG_NOT_FOUND` | Run `snow-cli-ro profile sdk list`. Offer to import a matching supported Basic alias, then verify the imported profile. With no usable alias, offer SDK OAuth using the [setup guide](references/oauth-setup.md). |
+Verify the selected profile with `snow-cli-ro auth status --profile <name> --verify`. Check the instance, `verified`, and `verified_user`, then pass that profile on every command. With multiple matches, ask which account to use unless the request names one. For missing profiles, SDK aliases, or failed verification, follow the [setup guide](references/oauth-setup.md#profile-discovery-outcomes).
 
 ## 12. More (see `--help`)
 `domain status|list|inspect|table <t> --counts` and `--with-domain` on reads (domain separation); `scope list|inspect|inventory`; `attachment list <table> <sys_id>`; `data export`; `seed plan|apply|cleanup` (tracked test data); `snu` (SN-Utils browser-session bridge).
 
 ## 13. Platform workflows (read on demand)
 For multi-table ServiceNow investigations, read only the matching playbook in `references/`:
-- [references/automation-trace.md](references/automation-trace.md) — Why did a field/record change? Execution order, Business Rules, Flows, Script Includes, Data/UI Policies, Client Scripts, UI Actions.
-- [references/acls.md](references/acls.md) — Why can/can't a user read/write/query table or field? Deny-Unless vs Allow-If, wildcards, Query ACLs, Before Query BRs.
-- [references/data-model.md](references/data-model.md) — Tables, inheritance, `sys_dictionary_override`, choices, `sys_number`, `sys_class_name`.
-- [references/notifications.md](references/notifications.md) — Why didn't an email fire? `sys_email`, `sys_email_log`, `sysevent`, `sysevent_email_action`, weight/`send_self`/properties.
-- [references/scopes-and-updates.md](references/scopes-and-updates.md) — Scope inventory, update sets (`sys_update_xml`), OOTB vs customized (`sys_update_version`), cross-scope & RCA errors.
-- [references/imports-and-integrations.md](references/imports-and-integrations.md) — Import Sets, Transform Maps/coalesce, Scripted REST APIs, outbound REST logs, `ecc_queue`.
-- [references/domain-separation.md](references/domain-separation.md) — Domain ownership, hidden-record checks, `sys_overrides`, `--domain`/`--query-no-domain`/`--with-domain`, session context.
-- [references/diagnostics-and-logs.md](references/diagnostics-and-logs.md) — Script errors (`syslog`), slow requests (`syslog_transaction`), scheduled jobs (`sys_trigger`/`sysauto_script`), `sys_audit`/`sys_audit_delete`.
-- [references/ui-and-portal.md](references/ui-and-portal.md) — Classic form/list layouts, Service Portal (`sp_page`/`sp_widget`), Next Experience / Workspace routes (`sys_ux_*`).
-- [references/auth-and-identity.md](references/auth-and-identity.md) — Users, groups, role inheritance (`sys_user_role_contains`/`sys_user_has_role`), delegates, OAuth/SSO, 401 vs 403.
-- [references/oauth-setup.md](references/oauth-setup.md) — Unconfigured instance discovery, `now-sdk` alias import, OOB `--sdk-oauth` and custom OAuth localhost login.
-- [references/data-and-attachments.md](references/data-and-attachments.md) — `attachment list/download/upload`, `data export`/`--import-ready`/`validate`/`import`, tracked `seed` fixtures.
-- [references/servicenow-docs-lookup.md](references/servicenow-docs-lookup.md) — Index-first lookup in a local `ServiceNowDocs` clone (`llms.txt` → `<pub>/index.md` → topic) without full-repo greps.
+- [automation-trace](references/automation-trace.md) — Why did a field/record change? Execution order, Business Rules, Flows, Script Includes, Data/UI Policies, Client Scripts, UI Actions.
+- [acls](references/acls.md) — Why can/can't a user read/write/query table or field? Deny-Unless vs Allow-If, wildcards, Query ACLs, Before Query BRs.
+- [data-model](references/data-model.md) — Tables, inheritance, `sys_dictionary_override`, choices, `sys_number`, `sys_class_name`.
+- [notifications](references/notifications.md) — Why didn't an email fire? `sys_email`, `sys_email_log`, `sysevent`, `sysevent_email_action`, weight/`send_self`/properties.
+- [scopes-and-updates](references/scopes-and-updates.md) — Scope inventory, update sets (`sys_update_xml`), OOTB vs customized (`sys_update_version`), cross-scope & RCA errors.
+- [imports-and-integrations](references/imports-and-integrations.md) — Import Sets, Transform Maps/coalesce, Scripted REST APIs, outbound REST logs, `ecc_queue`.
+- [domain-separation](references/domain-separation.md) — Domain ownership, hidden-record checks, `sys_overrides`, `--domain`/`--query-no-domain`/`--with-domain`, session context.
+- [diagnostics-and-logs](references/diagnostics-and-logs.md) — Script errors (`syslog`), slow requests (`syslog_transaction`), scheduled jobs (`sys_trigger`/`sysauto_script`), `sys_audit`/`sys_audit_delete`.
+- [ui-and-portal](references/ui-and-portal.md) — Classic form/list layouts, Service Portal (`sp_page`/`sp_widget`), Next Experience / Workspace routes (`sys_ux_*`).
+- [auth-and-identity](references/auth-and-identity.md) — Users, groups, role inheritance (`sys_user_role_contains`/`sys_user_has_role`), delegates, OAuth/SSO, 401 vs 403.
+- [oauth-setup](references/oauth-setup.md) — Unconfigured instance discovery, `now-sdk` alias import, OOB `--sdk-oauth` and custom OAuth localhost login.
+- [data-and-attachments](references/data-and-attachments.md) — `attachment list/download/upload`, `data export`/`--import-ready`/`validate`/`import`, tracked `seed` fixtures.
+- [servicenow-docs-lookup](references/servicenow-docs-lookup.md) — Index-first lookup in a local `ServiceNowDocs` clone (`llms.txt` → `<pub>/index.md` → topic) without full-repo greps.
 
 ## 14. Domain packs (read on demand)
 Before querying a domain's tables — including mid-session after installing plugins — read its installed `packs/<name>/PACK.md` (`--pack` / `--all-packs`):
