@@ -266,7 +266,7 @@ pub enum Commands {
     /// Use the SN-Utils browser extension helper tab directly (without sn-scriptsync)
     Snu(SnuArgs),
 
-    /// Install agent skills from the embedded bundle, local paths, or URL-hosted manifests
+    /// Install or uninstall agent skills
     Skill(SkillArgs),
 
     /// Generate shell completions

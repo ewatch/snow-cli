@@ -175,3 +175,7 @@ guides under `references/`:
   `snow-cli-ro` (it only writes local skill files and never mutates ServiceNow),
   and the installed skill guides cover both binaries with read-only-first
   defaults.
+
+## Uninstall a skill
+
+Run `snow-cli skill uninstall --target agents --dry-run` to preview the files in the installed skill, including packs and references. Run the same command without `--dry-run` to remove the directory. Use the same target (or `--target-dir`) and directory name (`--name`, default `snow-cli`) as at installation. Removal requires the install lockfile. If the preview lists locally modified or extra files, pass `--force` to include them.

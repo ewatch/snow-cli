@@ -20,6 +20,28 @@ pub struct SkillArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillCommands {
+    /// Remove an installed skill directory and its contents
+    Uninstall {
+        /// Known agent target root
+        #[arg(
+            long,
+            required_unless_present = "target_dir",
+            conflicts_with = "target_dir"
+        )]
+        target: Option<SkillTarget>,
+        /// Custom skills root used at installation
+        #[arg(long)]
+        target_dir: Option<std::path::PathBuf>,
+        /// Installed skill directory name
+        #[arg(long, default_value = "snow-cli")]
+        name: String,
+        /// Preview the removal
+        #[arg(long)]
+        dry_run: bool,
+        /// Include locally edited and extra files
+        #[arg(long)]
+        force: bool,
+    },
     /// Install a skill bundle from the embedded bundle, a local path, or a URL-hosted skill.toml manifest
     Install {
         /// Local bundle path, local skill.toml path, file:// URL, or http(s) URL to skill.toml (omit with --bundled)

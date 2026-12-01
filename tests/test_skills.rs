@@ -1139,3 +1139,68 @@ fn skill_install_warns_on_manifest_version_skew_and_is_silent_when_matching() {
     let bundled_json: Value = serde_json::from_slice(&bundled_assert.get_output().stdout).unwrap();
     assert!(bundled_json.get("warnings").is_none());
 }
+
+#[test]
+fn uninstall_previews_and_protects_local_changes() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().to_str().unwrap();
+    cargo_bin_cmd!("snow-cli")
+        .args([
+            "skill",
+            "install",
+            "--bundled",
+            "--all-packs",
+            "--target-dir",
+            root,
+        ])
+        .assert()
+        .success();
+    let dir = temp.path().join("snow-cli");
+    fs::write(dir.join("SKILL.md"), "edited").unwrap();
+    fs::write(dir.join(".local"), "extra").unwrap();
+    let args = ["skill", "uninstall", "--target-dir", root];
+    cargo_bin_cmd!("snow-cli")
+        .args(args)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(".local"));
+    cargo_bin_cmd!("snow-cli")
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("SKILL.md"));
+    assert!(dir.join("packs/itsm/PACK.md").exists());
+    cargo_bin_cmd!("snow-cli")
+        .args(args)
+        .arg("--force")
+        .assert()
+        .success();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn uninstall_removes_only_the_named_managed_skill() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().to_str().unwrap();
+    let sibling = temp.path().join("snow-cli");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("SKILL.md"), "manual install").unwrap();
+    let target = ["--target-dir", root, "--name", "custom"];
+    cargo_bin_cmd!("snow-cli")
+        .args(["skill", "install", "--bundled"])
+        .args(target)
+        .assert()
+        .success();
+    cargo_bin_cmd!("snow-cli")
+        .args(["skill", "uninstall"])
+        .args(target)
+        .assert()
+        .success();
+    assert!(!temp.path().join("custom").exists());
+    cargo_bin_cmd!("snow-cli")
+        .args(["skill", "uninstall", "--target-dir", root, "--force"])
+        .assert()
+        .failure();
+    assert!(sibling.join("SKILL.md").is_file());
+}

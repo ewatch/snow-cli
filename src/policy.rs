@@ -455,7 +455,9 @@ fn read_only_command_decision(command: &Commands) -> PolicyDecision {
             ),
         },
         Commands::Skill(args) => match &args.command {
-            SkillCommands::Install { .. } => PolicyDecision::Allow,
+            SkillCommands::Install { .. } | SkillCommands::Uninstall { .. } => {
+                PolicyDecision::Allow
+            }
         },
         Commands::Completions { .. } => PolicyDecision::Allow,
     }

@@ -15,6 +15,21 @@ include!(concat!(env!("OUT_DIR"), "/bundled_skill.rs"));
 
 pub async fn handle(args: SkillArgs, output_format: &OutputFormat) -> anyhow::Result<()> {
     match args.command {
+        SkillCommands::Uninstall {
+            target,
+            target_dir,
+            name,
+            dry_run,
+            force,
+        } => {
+            validate_install_name(&name)?;
+            let root = match target {
+                Some(target) => target_root(&target)?,
+                None => target_dir.context("Missing skill target directory")?,
+            };
+            let result = uninstall_skill(&root.join(name), dry_run, force)?;
+            print_output(&result, output_format)
+        }
         SkillCommands::Install {
             source,
             bundled,
@@ -372,6 +387,57 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
         lockfile: install_dir.join(LOCK_FILE).to_string_lossy().into_owned(),
         warnings,
     })
+}
+
+fn uninstall_skill(dir: &Path, dry_run: bool, force: bool) -> anyhow::Result<serde_json::Value> {
+    ensure_no_symlink_components(dir, Some(LOCK_FILE))?;
+    if !dir.join(LOCK_FILE).is_file() {
+        bail!("No skill install lockfile in {}", dir.display());
+    }
+    let locked = read_existing_lock(dir)?;
+    let mut pending = vec![dir.to_owned()];
+    let mut files = Vec::new();
+    let mut conflicts = Vec::new();
+    while let Some(parent) = pending.pop() {
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(dir)?
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if relative != LOCK_FILE {
+                let unchanged = match locked.get(&relative) {
+                    Some(hash) if kind.is_file() => sha256_hex(&fs::read(&path)?) == *hash,
+                    _ => false,
+                };
+                if !unchanged {
+                    conflicts.push(relative.clone());
+                }
+            }
+            files.push(relative);
+        }
+    }
+    conflicts.sort();
+    files.sort();
+    if !dry_run {
+        if !force && !conflicts.is_empty() {
+            bail!(
+                "Locally modified or extra files: {}. Pass --force to remove them.",
+                conflicts.join(", ")
+            );
+        }
+        fs::remove_dir_all(dir).with_context(|| format!("Failed to remove {}", dir.display()))?;
+    }
+    Ok(serde_json::json!({
+        "status": if dry_run { "dry_run" } else { "success" },
+        "install_dir": dir, "files": files, "modified_or_extra": conflicts,
+    }))
 }
 
 fn read_existing_lock(install_dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
