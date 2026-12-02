@@ -111,6 +111,74 @@ fn check_connection_verify_error_classifies_disconnected_and_failed_probes() {
 }
 
 #[test]
+fn cold_start_verify_grace_caps_at_five_seconds_and_skips_warm_broker() {
+    use std::time::Duration;
+
+    assert_eq!(
+        cold_start_verify_grace(30, true, true),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        cold_start_verify_grace(2, true, true),
+        Duration::from_secs(2)
+    );
+    assert_eq!(cold_start_verify_grace(0, true, true), Duration::ZERO);
+    assert_eq!(cold_start_verify_grace(30, true, false), Duration::ZERO);
+    assert_eq!(cold_start_verify_grace(30, false, true), Duration::ZERO);
+}
+
+#[tokio::test]
+async fn wait_for_browser_status_waits_for_reconnect_and_respects_zero_grace() {
+    use std::time::Duration;
+
+    // Warm broker (`Duration::ZERO`): single poll, immediate return.
+    let mut warm_polls = 0usize;
+    let warm = wait_for_browser_status(
+        || {
+            warm_polls += 1;
+            async { Ok(broker_status(Vec::new(), false)) }
+        },
+        Duration::ZERO,
+        Duration::from_millis(10),
+    )
+    .await
+    .unwrap();
+    assert!(!warm.browser_connected);
+    assert_eq!(warm_polls, 1);
+
+    // Cold start where helper reconnects on the 3rd poll.
+    let mut cold_polls = 0usize;
+    let reconnected = wait_for_browser_status(
+        || {
+            cold_polls += 1;
+            let connected = cold_polls >= 3;
+            async move { Ok(broker_status(Vec::new(), connected)) }
+        },
+        Duration::from_secs(1),
+        Duration::from_millis(10),
+    )
+    .await
+    .unwrap();
+    assert!(reconnected.browser_connected);
+    assert_eq!(cold_polls, 3);
+
+    // Cold start where helper never connects within the grace budget.
+    let mut timeout_polls = 0usize;
+    let timed_out = wait_for_browser_status(
+        || {
+            timeout_polls += 1;
+            async { Ok(broker_status(Vec::new(), false)) }
+        },
+        Duration::from_millis(40),
+        Duration::from_millis(10),
+    )
+    .await
+    .unwrap();
+    assert!(!timed_out.browser_connected);
+    assert!(timeout_polls >= 2);
+}
+
+#[test]
 fn check_connection_result_reports_token_validity() {
     let status = broker_status(
         vec![instance_summary("https://dev.service-now.com", true)],

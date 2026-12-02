@@ -63,6 +63,7 @@ PLACEHOLDER = re.compile(r"<([^<>\s\\]+)>")
 def render_offline_config(occupied_port: int) -> str:
     profiles = {
         "offline": {"auth_method": "api_key"},
+        "placeholder": {"auth_method": "api_key"},
         "destination": {"auth_method": "api_key"},
         "dev-session": {"auth_method": "native_session"},
         # OAuth2 authorization-code profiles bind to a port already held by this

@@ -732,6 +732,41 @@ impl BrokerState {
 pub struct BrokerBridge {
     endpoint: BrokerEndpoint,
     auth_token: Option<Secret>,
+    encountered_startup: bool,
+}
+
+async fn connect_or_spawn_with<Connect, ConnectFut, Lock, LockFut, LockGuard, Spawn, SpawnFut>(
+    mut try_connect: Connect,
+    acquire_lock: Lock,
+    spawn_and_wait: Spawn,
+) -> anyhow::Result<bool>
+where
+    Connect: FnMut() -> ConnectFut,
+    ConnectFut: std::future::Future<Output = Result<(), ConnectOnceError>>,
+    Lock: FnOnce() -> LockFut,
+    LockFut: std::future::Future<Output = anyhow::Result<LockGuard>>,
+    Spawn: FnOnce() -> SpawnFut,
+    SpawnFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    match try_connect().await {
+        Ok(()) => Ok(false),
+        Err(ConnectOnceError::Fatal(error)) => Err(error),
+        Err(ConnectOnceError::NotRunning(_)) => {
+            // Serialize concurrent CLI invocations trying to auto-spawn the
+            // broker simultaneously so only one child is launched. Both the
+            // process that spawns the broker and a concurrent caller that sees
+            // it come up under the lock encountered broker startup.
+            let _start_lock = acquire_lock().await?;
+            match try_connect().await {
+                Ok(()) => Ok(true),
+                Err(ConnectOnceError::Fatal(error)) => Err(error),
+                Err(ConnectOnceError::NotRunning(_)) => {
+                    spawn_and_wait().await?;
+                    Ok(true)
+                }
+            }
+        }
+    }
 }
 
 impl BrokerBridge {
@@ -742,28 +777,21 @@ impl BrokerBridge {
             #[cfg(unix)]
             BrokerEndpoint::Unix(_) => None,
         };
-        match connect_once(&endpoint, auth_token.as_ref()).await {
-            Ok(()) => {}
-            Err(ConnectOnceError::Fatal(error)) => return Err(error),
-            Err(ConnectOnceError::NotRunning(_)) => {
-                // Serialize concurrent CLI invocations trying to auto-spawn the
-                // broker simultaneously so only one child is launched.
-                let _start_lock = acquire_broker_start_lock().await?;
-                match connect_once(&endpoint, auth_token.as_ref()).await {
-                    Ok(()) => {}
-                    Err(ConnectOnceError::Fatal(error)) => return Err(error),
-                    Err(ConnectOnceError::NotRunning(_)) => {
-                        BridgeConfig::from_env()?;
-                        spawn_broker()?;
-                        wait_until_ready(&endpoint, auth_token.as_ref()).await?;
-                    }
-                }
-            }
-        }
+        let encountered_startup = connect_or_spawn_with(
+            || connect_once(&endpoint, auth_token.as_ref()),
+            acquire_broker_start_lock,
+            || async {
+                BridgeConfig::from_env()?;
+                spawn_broker()?;
+                wait_until_ready(&endpoint, auth_token.as_ref()).await
+            },
+        )
+        .await?;
 
         Ok(Self {
             endpoint,
             auth_token,
+            encountered_startup,
         })
     }
 
@@ -780,7 +808,15 @@ impl BrokerBridge {
         Ok(Self {
             endpoint,
             auth_token,
+            encountered_startup: false,
         })
+    }
+
+    /// Whether connecting encountered broker startup (either spawning the
+    /// broker itself or racing another caller that started it), meaning a
+    /// browser helper tab may still be completing its initial reconnect.
+    pub fn encountered_startup(&self) -> bool {
+        self.encountered_startup
     }
 
     pub async fn status(&self) -> anyhow::Result<BrokerStatus> {
@@ -3931,5 +3967,96 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o755);
+    }
+
+    #[tokio::test]
+    async fn connect_or_spawn_reports_already_running_without_locking_or_spawning() {
+        let mut connect_calls = 0usize;
+        let mut lock_calls = 0usize;
+        let mut spawn_calls = 0usize;
+
+        let encountered_startup = connect_or_spawn_with(
+            || {
+                connect_calls += 1;
+                async { Ok(()) }
+            },
+            || {
+                lock_calls += 1;
+                async { Ok(()) }
+            },
+            || {
+                spawn_calls += 1;
+                async { Ok(()) }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(!encountered_startup);
+        assert_eq!(connect_calls, 1);
+        assert_eq!(lock_calls, 0);
+        assert_eq!(spawn_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn connect_or_spawn_marks_startup_when_spawning_or_losing_spawn_race() {
+        // Case 1: another caller wins the spawn race while we wait for the lock.
+        let mut race_connect_calls = 0usize;
+        let mut race_spawn_calls = 0usize;
+        let race_startup = connect_or_spawn_with(
+            || {
+                race_connect_calls += 1;
+                let attempt = race_connect_calls;
+                async move {
+                    if attempt == 1 {
+                        Err(ConnectOnceError::NotRunning(anyhow!("not up yet")))
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            || async { Ok(()) },
+            || {
+                race_spawn_calls += 1;
+                async { Ok(()) }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(race_startup);
+        assert_eq!(race_connect_calls, 2);
+        assert_eq!(race_spawn_calls, 0);
+
+        // Case 2: this caller spawns the broker itself.
+        let mut spawn_connect_calls = 0usize;
+        let mut spawn_calls = 0usize;
+        let self_startup = connect_or_spawn_with(
+            || {
+                spawn_connect_calls += 1;
+                async { Err(ConnectOnceError::NotRunning(anyhow!("stopped"))) }
+            },
+            || async { Ok(()) },
+            || {
+                spawn_calls += 1;
+                async { Ok(()) }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(self_startup);
+        assert_eq!(spawn_connect_calls, 2);
+        assert_eq!(spawn_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn connect_or_spawn_propagates_fatal_connect_errors() {
+        let err = connect_or_spawn_with(
+            || async { Err(ConnectOnceError::Fatal(anyhow!("version mismatch"))) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("version mismatch"), "{err}");
     }
 }

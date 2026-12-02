@@ -390,20 +390,35 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
 }
 
 fn uninstall_skill(dir: &Path, dry_run: bool, force: bool) -> anyhow::Result<serde_json::Value> {
+    uninstall_skill_with_hook(dir, dry_run, force, || Ok(()))
+}
+
+fn uninstall_skill_with_hook<F>(
+    dir: &Path,
+    dry_run: bool,
+    force: bool,
+    before_remove: F,
+) -> anyhow::Result<serde_json::Value>
+where
+    F: FnOnce() -> anyhow::Result<()>,
+{
     ensure_no_symlink_components(dir, Some(LOCK_FILE))?;
     if !dir.join(LOCK_FILE).is_file() {
         bail!("No skill install lockfile in {}", dir.display());
     }
     let locked = read_existing_lock(dir)?;
     let mut pending = vec![dir.to_owned()];
+    let mut subdirs = Vec::new();
+    let mut selected = Vec::new();
     let mut files = Vec::new();
     let mut conflicts = Vec::new();
     while let Some(parent) = pending.pop() {
-        for entry in fs::read_dir(parent)? {
+        for entry in fs::read_dir(&parent)? {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
             if kind.is_dir() {
+                subdirs.push(path.clone());
                 pending.push(path);
                 continue;
             }
@@ -413,18 +428,28 @@ fn uninstall_skill(dir: &Path, dry_run: bool, force: bool) -> anyhow::Result<ser
                 .replace(std::path::MAIN_SEPARATOR, "/");
             if relative != LOCK_FILE {
                 let unchanged = match locked.get(&relative) {
-                    Some(hash) if kind.is_file() => sha256_hex(&fs::read(&path)?) == *hash,
+                    Some(hash) if kind.is_file() => {
+                        sha256_hex(&fs::read(&path)?).eq_ignore_ascii_case(hash)
+                    }
                     _ => false,
                 };
                 if !unchanged {
                     conflicts.push(relative.clone());
                 }
+                selected.push((relative.clone(), path));
             }
             files.push(relative);
         }
     }
     conflicts.sort();
     files.sort();
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    subdirs.sort_by(|a, b| {
+        b.components()
+            .count()
+            .cmp(&a.components().count())
+            .then_with(|| b.cmp(a))
+    });
     if !dry_run {
         if !force && !conflicts.is_empty() {
             bail!(
@@ -432,12 +457,231 @@ fn uninstall_skill(dir: &Path, dry_run: bool, force: bool) -> anyhow::Result<ser
                 conflicts.join(", ")
             );
         }
-        fs::remove_dir_all(dir).with_context(|| format!("Failed to remove {}", dir.display()))?;
+        before_remove()?;
+        remove_selected_skill_entries(dir, &selected, &subdirs, &locked, force)?;
     }
     Ok(serde_json::json!({
         "status": if dry_run { "dry_run" } else { "success" },
         "install_dir": dir, "files": files, "modified_or_extra": conflicts,
     }))
+}
+
+fn ensure_no_symlink_ancestors(root: &Path, target: &Path) -> anyhow::Result<()> {
+    let root_meta = fs::symlink_metadata(root)
+        .with_context(|| format!("Failed to inspect {}", root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        bail!(
+            "Refusing to uninstall through non-directory or symlink {}",
+            root.display()
+        );
+    }
+    let rel = target.strip_prefix(root).with_context(|| {
+        format!(
+            "Uninstall target {} is outside {}",
+            target.display(),
+            root.display()
+        )
+    })?;
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = rel.components().collect();
+    for (idx, component) in components.iter().enumerate() {
+        let Component::Normal(part) = component else {
+            bail!("Refusing to uninstall unsafe path {}", target.display());
+        };
+        current.push(part);
+        let is_leaf = idx + 1 == components.len();
+        if !is_leaf {
+            let meta = fs::symlink_metadata(&current)
+                .with_context(|| format!("Failed to inspect {}", current.display()))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                bail!(
+                    "Refusing to traverse symlink or non-directory {}",
+                    current.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_unchanged_before_removal(
+    dir: &Path,
+    relative: &str,
+    path: &Path,
+    locked: &BTreeMap<String, String>,
+) -> anyhow::Result<bool> {
+    ensure_no_symlink_ancestors(dir, path)?;
+    let meta = match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to inspect {}", path.display()));
+        }
+        Ok(meta) => meta,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        bail!(
+            "File {} changed during uninstall. Pass --force to remove it.",
+            relative
+        );
+    }
+    let Some(expected_hash) = locked.get(relative) else {
+        bail!(
+            "File {} is not tracked by the install lockfile. Pass --force to remove it.",
+            relative
+        );
+    };
+    let actual_hash =
+        sha256_hex(&fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?);
+    if !actual_hash.eq_ignore_ascii_case(expected_hash) {
+        bail!(
+            "File {} was modified during uninstall. Pass --force to remove it.",
+            relative
+        );
+    }
+    Ok(true)
+}
+
+fn remove_symlink_entry(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        #[cfg(windows)]
+        Err(_) => match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_selected_skill_entries(
+    dir: &Path,
+    selected: &[(String, PathBuf)],
+    subdirs: &[PathBuf],
+    locked: &BTreeMap<String, String>,
+    force: bool,
+) -> anyhow::Result<()> {
+    if !force {
+        for (relative, path) in selected {
+            let _ = verify_unchanged_before_removal(dir, relative, path, locked)?;
+        }
+    }
+
+    for (relative, path) in selected {
+        if !force {
+            if !verify_unchanged_before_removal(dir, relative, path, locked)? {
+                continue;
+            }
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Failed to remove {}", path.display()));
+                }
+            }
+        } else {
+            ensure_no_symlink_ancestors(dir, path)?;
+            let meta = match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Failed to inspect {}", path.display()));
+                }
+                Ok(meta) => meta,
+            };
+            if meta.file_type().is_symlink() {
+                remove_symlink_entry(path)
+                    .with_context(|| format!("Failed to remove symlink {}", path.display()))?;
+            } else if meta.is_file() {
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err)
+                            .with_context(|| format!("Failed to remove {}", path.display()));
+                    }
+                }
+            } else {
+                bail!(
+                    "Path {} changed to a directory during uninstall; refusing to delete it recursively.",
+                    relative
+                );
+            }
+        }
+    }
+
+    for subdir in subdirs {
+        ensure_no_symlink_ancestors(dir, subdir)?;
+        let meta = match fs::symlink_metadata(subdir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to inspect {}", subdir.display()));
+            }
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            bail!(
+                "Refusing to remove non-directory or symlink {}",
+                subdir.display()
+            );
+        }
+        match fs::remove_dir(subdir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                bail!(
+                    "Directory {} is not empty (extra files were added during uninstall); refusing to remove remaining files.",
+                    subdir.display()
+                );
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to remove {}", subdir.display()));
+            }
+        }
+    }
+
+    let mut remaining = Vec::new();
+    for entry in
+        fs::read_dir(dir).with_context(|| format!("Failed to inspect {}", dir.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != LOCK_FILE {
+            remaining.push(name);
+        }
+    }
+    if !remaining.is_empty() {
+        remaining.sort();
+        bail!(
+            "Unexpected entries appeared in {} during uninstall: {}; refusing to remove remaining files.",
+            dir.display(),
+            remaining.join(", ")
+        );
+    }
+
+    ensure_no_symlink_components(dir, Some(LOCK_FILE))?;
+    let lock_path = dir.join(LOCK_FILE);
+    match fs::remove_file(&lock_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to remove {}", lock_path.display()));
+        }
+    }
+
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+            bail!(
+                "Directory {} is not empty (extra files were added during uninstall); refusing to remove remaining files.",
+                dir.display()
+            );
+        }
+        Err(err) => Err(err).with_context(|| format!("Failed to remove {}", dir.display())),
+    }
 }
 
 fn read_existing_lock(install_dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
@@ -1315,6 +1559,114 @@ mod tests {
         assert_eq!(
             built,
             "snow-cli skill install --bundled --target opencode --name custom-name --pack itsm --pack hrsd --force"
+        );
+    }
+
+    fn seed_managed_skill_dir(root: &Path) -> PathBuf {
+        let dir = root.join("snow-cli");
+        fs::create_dir_all(dir.join("packs/itsm")).unwrap();
+        let skill_bytes = b"# snow-cli\n";
+        let pack_bytes = b"# itsm\n";
+        fs::write(dir.join("SKILL.md"), skill_bytes).unwrap();
+        fs::write(dir.join("packs/itsm/PACK.md"), pack_bytes).unwrap();
+        let lock = SkillLock {
+            name: "snow-cli".to_string(),
+            version: Some("0.13.0".to_string()),
+            source: "bundled".to_string(),
+            packs: vec!["itsm".to_string()],
+            files: vec![
+                LockedFile {
+                    path: "SKILL.md".to_string(),
+                    sha256: sha256_hex(skill_bytes),
+                },
+                LockedFile {
+                    path: "packs/itsm/PACK.md".to_string(),
+                    sha256: sha256_hex(pack_bytes),
+                },
+            ],
+        };
+        fs::write(dir.join(LOCK_FILE), toml::to_string_pretty(&lock).unwrap()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn uninstall_preserves_file_created_in_root_after_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let race_file = dir.join("created-mid-uninstall.txt");
+
+        let err = uninstall_skill_with_hook(&dir, false, false, || {
+            fs::write(&race_file, "keep me")?;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("created-mid-uninstall.txt"), "{err}");
+        assert_eq!(fs::read_to_string(&race_file).unwrap(), "keep me");
+        assert!(dir.join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    fn uninstall_preserves_file_created_in_subdir_after_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let race_file = dir.join("packs/itsm/created-mid-uninstall.txt");
+
+        let err = uninstall_skill_with_hook(&dir, false, false, || {
+            fs::write(&race_file, "keep me in subdir")?;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("not empty"), "{err}");
+        assert_eq!(fs::read_to_string(&race_file).unwrap(), "keep me in subdir");
+        assert!(dir.join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    fn uninstall_rechecks_and_preserves_file_modified_after_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let tracked = dir.join("SKILL.md");
+
+        let err = uninstall_skill_with_hook(&dir, false, false, || {
+            fs::write(&tracked, "local edit")?;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("SKILL.md"), "{err}");
+        assert!(err.contains("modified during uninstall"), "{err}");
+        assert_eq!(fs::read_to_string(&tracked).unwrap(), "local edit");
+        assert!(dir.join("packs/itsm/PACK.md").is_file());
+        assert!(dir.join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    fn uninstall_force_removes_special_filenames_and_symlinks_without_following_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let special = dir.join("note#1.txt");
+        fs::write(&special, "extra").unwrap();
+
+        #[cfg(unix)]
+        let external_target = {
+            let outside = temp.path().join("outside.txt");
+            fs::write(&outside, "do not delete").unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("link-to-outside")).unwrap();
+            outside
+        };
+
+        uninstall_skill(&dir, false, true).unwrap();
+        assert!(!dir.exists());
+
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_to_string(&external_target).unwrap(),
+            "do not delete"
         );
     }
 }

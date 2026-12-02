@@ -1,4 +1,12 @@
+use std::time::Duration;
+
 use super::*;
+
+/// Maximum time `snu check-connection --verify` waits for the SN-Utils browser
+/// helper tab to reconnect when the command encounters broker startup (capped
+/// by `--timeout-secs`). An already-running broker skips this grace window.
+pub(super) const COLD_START_VERIFY_CONNECT_GRACE_SECS: u64 = 5;
+const COLD_START_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) async fn connect_bridge(
     timeout_secs: u64,
@@ -57,7 +65,10 @@ const SNU_STALE_TOKEN_MESSAGE: &str =
 ///
 /// With `--verify`, the JSON snapshot is still printed to stdout, and the
 /// command exits non-zero if the helper tab is disconnected or session
-/// verification fails (matching `auth status --verify`).
+/// verification fails (matching `auth status --verify`). When `--verify`
+/// encounters broker startup (including racing another caller that started the
+/// broker), wait up to 5s (capped by `timeout_secs`) for the browser helper tab
+/// to reconnect before concluding it is disconnected.
 pub(super) async fn handle_check_connection(
     timeout_secs: u64,
     verify: bool,
@@ -65,7 +76,13 @@ pub(super) async fn handle_check_connection(
     output_format: &OutputFormat,
 ) -> anyhow::Result<()> {
     let bridge = BrokerBridge::connect_or_spawn().await?;
-    let initial_status = bridge.status().await?;
+    let connect_grace = cold_start_verify_grace(timeout_secs, verify, bridge.encountered_startup());
+    let initial_status = wait_for_browser_status(
+        || bridge.status(),
+        connect_grace,
+        COLD_START_STATUS_POLL_INTERVAL,
+    )
+    .await?;
 
     let (browser_responsive, verification, capability_error, status) =
         if initial_status.browser_connected {
@@ -144,6 +161,50 @@ pub(super) async fn handle_check_connection(
         return Err(error.into());
     }
     Ok(())
+}
+
+pub(super) fn cold_start_verify_grace(
+    timeout_secs: u64,
+    verify: bool,
+    encountered_startup: bool,
+) -> Duration {
+    if verify && encountered_startup {
+        Duration::from_secs(timeout_secs.min(COLD_START_VERIFY_CONNECT_GRACE_SECS))
+    } else {
+        Duration::ZERO
+    }
+}
+
+pub(super) async fn wait_for_browser_status<F, Fut>(
+    mut fetch_status: F,
+    max_wait: Duration,
+    poll_interval: Duration,
+) -> anyhow::Result<BrokerStatus>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<BrokerStatus>>,
+{
+    let mut status = fetch_status().await?;
+    if status.browser_connected || max_wait.is_zero() {
+        return Ok(status);
+    }
+
+    let Some(deadline) = tokio::time::Instant::now().checked_add(max_wait) else {
+        return Ok(status);
+    };
+    let step_cap = poll_interval.max(Duration::from_millis(1));
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(status);
+        }
+        let step = (deadline - now).min(step_cap);
+        tokio::time::sleep(step).await;
+        status = fetch_status().await?;
+        if status.browser_connected {
+            return Ok(status);
+        }
+    }
 }
 
 pub(super) fn check_connection_verify_error(

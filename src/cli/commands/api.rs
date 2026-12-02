@@ -257,17 +257,39 @@ struct ResolvedPollConfig {
     max_wait_secs: u64,
 }
 
+/// Extra headroom reserved when checking poll deadlines against the system
+/// clock so Tokio's internal sub-millisecond rounding cannot overflow `Instant`.
+const POLL_DURATION_HEADROOM: Duration = Duration::from_secs(1);
+
+fn validate_poll_duration(
+    secs: u64,
+    flag_name: &str,
+    now: std::time::Instant,
+) -> anyhow::Result<Duration> {
+    if secs == 0 {
+        return Err(ValidationError::new(format!(
+            "Invalid {flag_name}: must be at least 1 second."
+        ))
+        .into());
+    }
+    let duration = Duration::from_secs(secs);
+    let supported = duration
+        .checked_add(POLL_DURATION_HEADROOM)
+        .and_then(|padded| now.checked_add(padded))
+        .is_some();
+    if !supported {
+        return Err(ValidationError::new(format!(
+            "Invalid {flag_name} '{secs}': duration exceeds the maximum supported by the system clock."
+        ))
+        .into());
+    }
+    Ok(duration)
+}
+
 fn resolve_poll_config(args: &ApiPollArgs) -> anyhow::Result<ResolvedPollConfig> {
-    if args.interval_secs == 0 {
-        return Err(
-            ValidationError::new("Invalid --interval-secs: must be at least 1 second.").into(),
-        );
-    }
-    if args.max_wait_secs == 0 {
-        return Err(
-            ValidationError::new("Invalid --max-wait-secs: must be at least 1 second.").into(),
-        );
-    }
+    let now = std::time::Instant::now();
+    validate_poll_duration(args.interval_secs, "--interval-secs", now)?;
+    validate_poll_duration(args.max_wait_secs, "--max-wait-secs", now)?;
 
     let (preset_until, preset_fail_on, preset_progress) = match args.preset {
         Some(ApiPollPreset::Cicd) => (
@@ -323,10 +345,18 @@ async fn handle_poll(
         "API POLL start"
     );
 
-    let spinner = SnowflakeSpinner::start(format!("Polling {}...", args.path));
     let max_wait = Duration::from_secs(config.max_wait_secs);
-    let deadline = tokio::time::Instant::now() + max_wait;
     let interval = Duration::from_secs(config.interval_secs);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(max_wait)
+        .filter(|target| target.checked_add(POLL_DURATION_HEADROOM).is_some())
+        .ok_or_else(|| {
+            ValidationError::new(format!(
+                "Invalid --max-wait-secs '{}': duration exceeds the maximum supported by the system clock.",
+                config.max_wait_secs
+            ))
+        })?;
+    let spinner = SnowflakeSpinner::start(format!("Polling {}...", args.path));
 
     let mut attempt: u64 = 0;
     let mut last_progress: Option<String> = None;
@@ -438,15 +468,18 @@ async fn handle_poll(
         }
 
         let now = tokio::time::Instant::now();
-        let next_attempt_at = now + interval;
-        if next_attempt_at >= deadline {
-            drop(spinner);
-            return Err(PollError::Timeout {
-                max_wait_secs: config.max_wait_secs,
-                attempts: attempt,
+        let next_attempt_at = match now.checked_add(interval) {
+            Some(next) if next < deadline => next,
+            _ => {
+                tokio::time::sleep_until(deadline).await;
+                drop(spinner);
+                return Err(PollError::Timeout {
+                    max_wait_secs: config.max_wait_secs,
+                    attempts: attempt,
+                }
+                .into());
             }
-            .into());
-        }
+        };
 
         tokio::time::sleep_until(next_attempt_at).await;
     }
@@ -677,5 +710,28 @@ mod tests {
             header: vec![],
         };
         assert!(resolve_poll_config(&zero_wait).is_err());
+
+        let max_interval = ApiPollArgs {
+            path: "/api/sn_cicd/progress/abc".to_string(),
+            until: Some("result.status=2".to_string()),
+            fail_on: None,
+            preset: None,
+            interval_secs: u64::MAX,
+            max_wait_secs: 60,
+            progress_field: None,
+            header: vec![],
+        };
+        let err = resolve_poll_config(&max_interval).unwrap_err();
+        assert!(err.downcast_ref::<ValidationError>().is_some());
+        assert!(err.to_string().contains("--interval-secs"), "{err}");
+
+        let max_wait = ApiPollArgs {
+            interval_secs: 1,
+            max_wait_secs: u64::MAX,
+            ..max_interval
+        };
+        let err = resolve_poll_config(&max_wait).unwrap_err();
+        assert!(err.downcast_ref::<ValidationError>().is_some());
+        assert!(err.to_string().contains("--max-wait-secs"), "{err}");
     }
 }

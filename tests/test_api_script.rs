@@ -579,6 +579,72 @@ fn test_api_poll_rejects_invalid_options_before_network() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("\"code\":\"VALIDATION_ERROR\""));
+
+    for flag in ["--interval-secs", "--max-wait-secs"] {
+        cargo_bin_cmd!("snow-cli")
+            .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_API_TOKEN", "test-api-token")
+            .args([
+                "--instance",
+                "http://127.0.0.1:1",
+                "api",
+                "poll",
+                "/api/sn_cicd/progress/job123",
+                "--preset",
+                "cicd",
+                flag,
+                &u64::MAX.to_string(),
+            ])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("\"code\":\"VALIDATION_ERROR\""));
+    }
+}
+
+#[tokio::test]
+async fn test_api_poll_honors_deadline_when_interval_exceeds_max_wait() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job-interval-gt-budget"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"result": {"status": "1", "percent_complete": 10}}),
+            ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+    let started = std::time::Instant::now();
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job-interval-gt-budget",
+            "--until",
+            "result.status=2",
+            "--interval-secs",
+            "5",
+            "--max-wait-secs",
+            "1",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("\"code\":\"POLL_TIMEOUT\""));
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(900),
+        "expected api poll to honor 1s deadline before timing out, finished in {elapsed:?}"
+    );
+    assert!(assert.get_output().stdout.is_empty());
 }
 
 // =============================================================
