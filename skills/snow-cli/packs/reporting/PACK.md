@@ -8,7 +8,7 @@ All commands below are read-only and use `snow-cli-ro`.
 
 | Surface | Table | What it stores | Key fields to project |
 |---|---|---|---|
-| Classic Reports | `sys_report` | Report definitions & queries | `sys_id,title,table,type,filter,field,aggregate,group,user.user_name,roles,is_published,sys_updated_on` |
+| Classic Reports | `sys_report` | Report definitions & queries | `sys_id,title,table,type,filter,field,aggregate,group,user,roles,is_published,sys_updated_on` |
 | Classic Reports | `sys_report_users_groups` | Explicit report sharing (users/groups) | `report_id.title,user_id.user_name,group_id.name` |
 | Classic Reports | `sysauto_report` | Scheduled email reports | `name,report.title,active,run_type,user_list,group_list` |
 | Dashboards | `pa_dashboards` | Responsive / classic dashboards | `sys_id,name,owner.name,active,visible_to,sys_scope` |
@@ -24,7 +24,7 @@ All commands below are read-only and use `snow-cli-ro`.
 # 1. Find reports on a specific table
 snow-cli-ro table list sys_report \
   --query 'table=incident^titleLIKEopen' \
-  --fields sys_id,title,table,type,filter,group,aggregate,user.user_name,is_published \
+  --fields sys_id,title,table,type,filter,group,aggregate,user,is_published \
   --order-by -sys_updated_on --limit 30
 
 # 2. Check who a report is shared with

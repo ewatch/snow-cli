@@ -34,6 +34,16 @@ impl SnowflakeSpinner {
             progress: Some(progress),
         }
     }
+
+    pub fn set_message(&self, message: impl Into<String>) {
+        if let Some(progress) = &self.progress {
+            progress.set_message(message.into());
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.progress.is_some()
+    }
 }
 
 impl Drop for SnowflakeSpinner {

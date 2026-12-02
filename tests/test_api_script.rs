@@ -160,6 +160,64 @@ async fn test_api_post_from_stdin() {
         .stdout(predicate::str::contains(r#""ok":true"#));
 }
 
+#[tokio::test]
+async fn test_api_post_with_at_file_and_dash_stdin() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/sn_cicd/app/batch/install"))
+        .and(body_string_contains("from_file_payload"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": "file"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/sn_cicd/app/batch/install"))
+        .and(body_string_contains("from_dash_stdin"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": "dash"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (dir, config_path) = api_key_config(&server.uri());
+    let payload_path = dir.path().join("batch.json");
+    std::fs::write(&payload_path, r#"{"name":"from_file_payload"}"#).unwrap();
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "post",
+            "/api/sn_cicd/app/batch/install",
+            "--data",
+            &format!("@{}", payload_path.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""ok":"file""#));
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "post",
+            "/api/sn_cicd/app/batch/install",
+            "--data",
+            "-",
+        ])
+        .write_stdin(r#"{"name":"from_dash_stdin"}"#)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""ok":"dash""#));
+}
+
 // =============================================================
 // api put
 // =============================================================
@@ -254,6 +312,339 @@ async fn test_api_get_404_returns_error() {
         ])
         .assert()
         .failure();
+}
+
+// =============================================================
+// api poll
+// =============================================================
+
+struct SequenceResponder {
+    responses: Vec<serde_json::Value>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl wiremock::Respond for SequenceResponder {
+    fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+        let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let body = &self.responses[idx.min(self.responses.len() - 1)];
+        ResponseTemplate::new(200).set_body_json(body.clone())
+    }
+}
+
+#[tokio::test]
+async fn test_api_poll_cicd_preset_succeeds_after_transitions_in_read_only_binary() {
+    let server = MockServer::start().await;
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job123"))
+        .respond_with(SequenceResponder {
+            responses: vec![
+                serde_json::json!({"result": {"status": "0", "percent_complete": 0}}),
+                serde_json::json!({"result": {"status": "1", "percent_complete": 50}}),
+                serde_json::json!({"result": {"status": "2", "percent_complete": 100, "status_label": "Successful"}}),
+            ],
+            calls: calls.clone(),
+        })
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job123",
+            "--preset",
+            "cicd",
+            "--interval-secs",
+            "1",
+            "--max-wait-secs",
+            "10",
+        ])
+        .assert()
+        .success();
+
+    let stdout: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(stdout["result"]["status"], "2");
+    assert_eq!(stdout["result"]["percent_complete"], 100);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    // Redirected stderr must receive progress updates on every value change, including terminal.
+    let stderr_str = std::str::from_utf8(&assert.get_output().stderr).unwrap();
+    let progress_values: Vec<String> = stderr_str
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|v| {
+            v.get("progress")
+                .and_then(|p| p.get("value"))
+                .and_then(|val| val.as_str())
+                .map(String::from)
+        })
+        .collect();
+    assert_eq!(progress_values, vec!["0", "50", "100"]);
+}
+
+#[tokio::test]
+async fn test_api_poll_fail_on_prints_final_body_and_exits_1_poll_failed() {
+    let server = MockServer::start().await;
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job-fail"))
+        .respond_with(SequenceResponder {
+            responses: vec![
+                serde_json::json!({"result": {"status": "0", "percent_complete": 10}}),
+                serde_json::json!({"result": {"status": "3", "percent_complete": 98, "error": "Missing app"}}),
+            ],
+            calls: calls.clone(),
+        })
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job-fail",
+            "--preset",
+            "cicd",
+            "--interval-secs",
+            "1",
+            "--max-wait-secs",
+            "10",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("\"code\":\"POLL_FAILED\""))
+        .stderr(predicate::str::contains("\"class\":\"command\""))
+        .stderr(predicate::str::contains("\"retry\":\"manual_review\""));
+
+    let stdout: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(stdout["result"]["status"], "3");
+    assert_eq!(stdout["result"]["error"], "Missing app");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_api_poll_timeout_exits_1_poll_timeout() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job-slow"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"result": {"status": "1", "percent_complete": 25}}),
+            ),
+        )
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job-slow",
+            "--until",
+            "result.status=2",
+            "--interval-secs",
+            "1",
+            "--max-wait-secs",
+            "1",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("\"code\":\"POLL_TIMEOUT\""))
+        .stderr(predicate::str::contains("\"class\":\"command\""))
+        .stderr(predicate::str::contains("\"retry\":\"safe_reads_only\""));
+
+    assert!(assert.get_output().stdout.is_empty());
+}
+
+#[tokio::test]
+async fn test_api_poll_delayed_terminal_response_past_deadline_exits_1_poll_timeout() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job-delayed-terminal"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(1500))
+                .set_body_json(
+                    serde_json::json!({"result": {"status": "2", "percent_complete": 100}}),
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job-delayed-terminal",
+            "--until",
+            "result.status=2",
+            "--interval-secs",
+            "1",
+            "--max-wait-secs",
+            "1",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("\"code\":\"POLL_TIMEOUT\""));
+
+    assert!(assert.get_output().stdout.is_empty());
+}
+
+#[test]
+fn test_api_poll_read_only_blocks_method_override_header() {
+    let (_dir, config_path) = api_key_config("http://127.0.0.1:1");
+
+    cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            "http://127.0.0.1:1",
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job123",
+            "--preset",
+            "cicd",
+            "-H",
+            "X-HTTP-Method-Override: POST",
+        ])
+        .assert()
+        .code(7)
+        .stderr(predicate::str::contains("\"code\":\"POLICY_DENIED\""));
+}
+
+#[test]
+fn test_api_poll_rejects_invalid_options_before_network() {
+    let (_dir, config_path) = api_key_config("http://127.0.0.1:1");
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            "http://127.0.0.1:1",
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job123",
+            "--preset",
+            "cicd",
+            "--interval-secs",
+            "0",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("\"code\":\"VALIDATION_ERROR\""));
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            "http://127.0.0.1:1",
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job123",
+            "--until",
+            "bad-condition-no-equals",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("\"code\":\"VALIDATION_ERROR\""));
+
+    for flag in ["--interval-secs", "--max-wait-secs"] {
+        cargo_bin_cmd!("snow-cli")
+            .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_API_TOKEN", "test-api-token")
+            .args([
+                "--instance",
+                "http://127.0.0.1:1",
+                "api",
+                "poll",
+                "/api/sn_cicd/progress/job123",
+                "--preset",
+                "cicd",
+                flag,
+                &u64::MAX.to_string(),
+            ])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("\"code\":\"VALIDATION_ERROR\""));
+    }
+}
+
+#[tokio::test]
+async fn test_api_poll_honors_deadline_when_interval_exceeds_max_wait() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/sn_cicd/progress/job-interval-gt-budget"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"result": {"status": "1", "percent_complete": 10}}),
+            ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (_dir, config_path) = api_key_config(&server.uri());
+    let started = std::time::Instant::now();
+
+    let assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .args([
+            "--instance",
+            &server.uri(),
+            "api",
+            "poll",
+            "/api/sn_cicd/progress/job-interval-gt-budget",
+            "--until",
+            "result.status=2",
+            "--interval-secs",
+            "5",
+            "--max-wait-secs",
+            "1",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("\"code\":\"POLL_TIMEOUT\""));
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(900),
+        "expected api poll to honor 1s deadline before timing out, finished in {elapsed:?}"
+    );
+    assert!(assert.get_output().stdout.is_empty());
 }
 
 // =============================================================

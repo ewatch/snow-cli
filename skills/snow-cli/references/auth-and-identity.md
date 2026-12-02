@@ -8,6 +8,8 @@ All inspection commands below are read-only and work with `snow-cli-ro` (do not 
 
 | Command / Table | What it stores | Key fields to project |
 |---|---|---|
+| `snow-cli-ro profile find --instance <host>` | Find local profiles matching an instance name/host/URL | — |
+| `snow-cli-ro profile sdk list` | List saved `now-sdk` aliases (Basic aliases can be imported via `profile sdk import`) | — |
 | `snow-cli-ro auth status --verify` | Active profile identity, verified user, latency, instance build | — |
 | `snow-cli-ro session show` | Native cookie session effective user, impersonation, roles, elevated roles | Requires native session profile |
 | `sys_user` | User accounts & lockout/web-service flags | `sys_id,user_name,name,email,active,locked_out,web_service_access_only,internal_integration_user,source,sys_domain` |

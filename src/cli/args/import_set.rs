@@ -20,7 +20,7 @@ pub enum ImportSetCommands {
         /// Staging table name
         table: TableName,
 
-        /// JSON data to load
+        /// JSON data to load (inline JSON, `@<file>`, or `-` for stdin; omitted reads piped stdin)
         #[arg(long)]
         data: Option<String>,
 

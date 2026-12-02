@@ -35,6 +35,7 @@ Pick either `--target` or `--target-dir` (mutually exclusive):
 | `--target claude` | `~/.claude/skills/<name>` |
 | `--target codex` | `~/.codex/skills/<name>` |
 | `--target agents` | `~/.agents/skills/<name>` |
+| `--target opencode` | `~/.config/opencode/skills/<name>` (respects `$XDG_CONFIG_HOME`) |
 | `--target-dir <dir>` | `<dir>/<name>` (for project-local or custom roots) |
 
 `<name>` defaults to the last segment of `name` in `skill.toml` (`snow-cli`)
@@ -166,6 +167,15 @@ guides under `references/`:
   lockfile entry, `skill install` refuses to overwrite it (`VALIDATION_ERROR`,
   exit 2; shown as `action: "conflict"` in `--dry-run`) and preserves modified
   dropped-pack files (`action: "keep_modified"`) unless `--force` is passed.
-- **Read-only binary**: `skill` is provided by `snow-cli` (not `snow-cli-ro`),
-  while the installed skill guides cover both `snow-cli` and `snow-cli-ro` with
-  read-only-first defaults.
+- **Version compatibility warnings**: when a local or URL `skill.toml` declares
+  a `version` that differs from the running `snow-cli` binary, `skill install`
+  adds a `warnings` array to its JSON output and logs a warning to stderr
+  advising you to upgrade `snow-cli` or install with `--bundled`.
+- **Read-only binary**: `skill install` is available in both `snow-cli` and
+  `snow-cli-ro` (it only writes local skill files and never mutates ServiceNow),
+  and the installed skill guides cover both binaries with read-only-first
+  defaults.
+
+## Uninstall a skill
+
+Run `snow-cli skill uninstall --target agents --dry-run` to preview the files in the installed skill, including packs and references. Run the same command without `--dry-run` to remove the directory. Use the same target (or `--target-dir`) and directory name (`--name`, default `snow-cli`) as at installation. Removal requires the install lockfile. If the preview lists locally modified or extra files, pass `--force` to include them.

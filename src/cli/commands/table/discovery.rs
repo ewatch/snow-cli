@@ -8,6 +8,7 @@ use crate::client::SnowClient;
 use crate::client::pagination::PaginationConfig;
 use crate::models::identifiers::{EncodedQueryValue, TableName};
 use crate::models::record::Record;
+use crate::models::validation::ValidationError;
 
 /// Bounded default row count for `table find`, matching `table list`.
 const DEFAULT_FIND_LIMIT: usize = 20;
@@ -27,16 +28,46 @@ pub(super) struct FindWindow {
     pub(super) all: bool,
 }
 
-/// `table find <text>`: tables whose name or label contains `text`, sorted by
-/// name.
+/// Build the `sys_db_object` encoded query for `table find`.
+///
+/// Single-token queries keep the compact `nameLIKE<t>^ORlabelLIKE<t>^ORDERBYname`
+/// form; multi-token queries require all whitespace-separated tokens to match
+/// either `name` (supporting snake_case names like `sn_hr_core_service_activity`)
+/// or `label` via `^NQ`.
+pub(super) fn build_find_query(terms: &[EncodedQueryValue]) -> anyhow::Result<String> {
+    let tokens: Vec<&str> = terms
+        .iter()
+        .flat_map(|term| term.as_str().split_whitespace())
+        .collect();
+    match tokens.as_slice() {
+        [] => Err(ValidationError::new("Search text for `table find` must not be empty.").into()),
+        [token] => Ok(format!("nameLIKE{token}^ORlabelLIKE{token}^ORDERBYname")),
+        many => {
+            let name_clause = many
+                .iter()
+                .map(|token| format!("nameLIKE{token}"))
+                .collect::<Vec<_>>()
+                .join("^");
+            let label_clause = many
+                .iter()
+                .map(|token| format!("labelLIKE{token}"))
+                .collect::<Vec<_>>()
+                .join("^");
+            Ok(format!("{name_clause}^NQ{label_clause}^ORDERBYname"))
+        }
+    }
+}
+
+/// `table find <text>...`: tables whose name or label contains every search
+/// token, sorted by name.
 pub(super) async fn handle_find(
     client: &mut SnowClient,
-    text: &EncodedQueryValue,
+    terms: &[EncodedQueryValue],
     window: FindWindow,
     format: &OutputFormat,
 ) -> anyhow::Result<()> {
     let table: TableName = "sys_db_object".parse()?;
-    let query = format!("nameLIKE{text}^ORlabelLIKE{text}^ORDERBYname");
+    let query = build_find_query(terms)?;
     let pagination = PaginationConfig::default()
         .with_limit((!window.all).then(|| window.limit.unwrap_or(DEFAULT_FIND_LIMIT)))
         .with_offset(window.offset);
@@ -145,6 +176,32 @@ mod tests {
 
     fn record(fields: serde_json::Value) -> Record {
         serde_json::from_value(fields).unwrap()
+    }
+
+    #[test]
+    fn build_find_query_handles_single_multi_word_and_whitespace() {
+        let single: Vec<EncodedQueryValue> = vec!["flow".parse().unwrap()];
+        assert_eq!(
+            build_find_query(&single).unwrap(),
+            "nameLIKEflow^ORlabelLIKEflow^ORDERBYname"
+        );
+
+        let multi_pos: Vec<EncodedQueryValue> =
+            vec!["service".parse().unwrap(), "activity".parse().unwrap()];
+        assert_eq!(
+            build_find_query(&multi_pos).unwrap(),
+            "nameLIKEservice^nameLIKEactivity^NQlabelLIKEservice^labelLIKEactivity^ORDERBYname"
+        );
+
+        let multi_quoted: Vec<EncodedQueryValue> = vec!["  service   activity  ".parse().unwrap()];
+        assert_eq!(
+            build_find_query(&multi_quoted).unwrap(),
+            "nameLIKEservice^nameLIKEactivity^NQlabelLIKEservice^labelLIKEactivity^ORDERBYname"
+        );
+
+        let blank: Vec<EncodedQueryValue> = vec!["   ".parse().unwrap()];
+        let err = build_find_query(&blank).unwrap_err();
+        assert!(err.downcast_ref::<ValidationError>().is_some());
     }
 
     #[test]

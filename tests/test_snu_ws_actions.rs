@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
@@ -384,4 +387,356 @@ fn snu_context_screenshot_and_attachment_preserve_wire_payloads_and_outputs() {
             "appName": "snow-cli"
         })
     );
+}
+
+fn fake_broker_status_json(addr: &str, browser_connected: bool) -> Value {
+    let instances = if browser_connected {
+        json!([{
+            "url": "https://dev.service-now.com",
+            "origin": "https://dev.service-now.com",
+            "has_g_ck": true,
+            "scope": "global",
+            "is_latest": true
+        }])
+    } else {
+        json!([])
+    };
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "ipc_addr": addr,
+        "browser_connected": browser_connected,
+        "helper": {
+            "generation": if browser_connected { 1 } else { 0 },
+            "security_gate_support": "unknown",
+            "instance_gates": {}
+        },
+        "session_count": if browser_connected { 1 } else { 0 },
+        "latest_instance_url": if browser_connected { json!("https://dev.service-now.com") } else { Value::Null },
+        "instances": instances,
+        "idle_timeout_secs": 1800
+    })
+}
+
+fn run_check_connection_with_fake_broker(
+    args: &[&str],
+    browser_connected: bool,
+    verify_token_valid: Option<bool>,
+) -> (Output, Vec<Value>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let addr_str = addr.to_string();
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_server = Arc::clone(&stop);
+    let server = thread::spawn(move || {
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            if stop_server.load(Ordering::SeqCst) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut line = String::new();
+            let bytes = BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            if bytes == 0 {
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
+                continue;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let response = match request["kind"].as_str().unwrap() {
+                "ping" | "send_banner" => json!({ "ok": true }),
+                "status" | "refresh_capabilities" => json!({
+                    "ok": true,
+                    "status": fake_broker_status_json(&addr_str, browser_connected)
+                }),
+                "verify_session" => match verify_token_valid {
+                    Some(valid) => json!({ "ok": true, "token_valid": valid }),
+                    None => json!({
+                        "ok": false,
+                        "error_code": "SNU_NO_SESSION",
+                        "error": "no SN-Utils browser session to verify"
+                    }),
+                },
+                other => panic!("unexpected broker request kind: {other}"),
+            };
+            tx.send(request).unwrap();
+            writeln!(stream, "{response}").unwrap();
+        }
+    });
+
+    let config_dir = tempfile::tempdir().unwrap();
+    let output = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_SNU_BROKER_ADDR", addr.to_string())
+        .env("SNOW_CLI_CONFIG", config_dir.path().join("config.toml"))
+        .args(args)
+        .output()
+        .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    server.join().unwrap();
+    let requests = rx.try_iter().collect();
+    (output, requests)
+}
+
+#[test]
+fn snu_check_connection_disconnected_fast_fails_and_exits_nonzero_with_verify() {
+    // Expect only ping + status: never sends send_banner, verify_session, or refresh_capabilities.
+    let started = std::time::Instant::now();
+    let (output, requests) = run_check_connection_with_fake_broker(
+        &["snu", "check-connection", "--verify", "--timeout-secs", "2"],
+        false,
+        None,
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "disconnected check-connection --verify should fast-fail"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let kinds: Vec<&str> = requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["ping", "status"]);
+
+    let stdout: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["connected"], false);
+    assert_eq!(stdout["browser_connected"], false);
+    assert_eq!(stdout["token_valid"], Value::Null);
+    assert!(stdout["verify_error"].as_str().is_some());
+
+    let stderr: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(stderr["error"]["code"], "SNU_NOT_CONNECTED");
+
+    // Without --verify, check-connection still reports connected: false and exits 0.
+    let (plain_output, plain_requests) =
+        run_check_connection_with_fake_broker(&["snu", "check-connection"], false, None);
+    assert!(plain_output.status.success());
+    let plain_kinds: Vec<&str> = plain_requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(plain_kinds, ["ping", "status"]);
+    let plain_stdout: Value = serde_json::from_slice(&plain_output.stdout).unwrap();
+    assert_eq!(plain_stdout["connected"], false);
+    assert_eq!(plain_stdout["browser_connected"], false);
+}
+
+#[test]
+fn snu_check_connection_verify_exits_based_on_token_validity() {
+    let expected_verify_kinds = [
+        "ping",
+        "status",
+        "send_banner",
+        "verify_session",
+        "refresh_capabilities",
+        "status",
+    ];
+
+    // Connected + valid token -> exit 0.
+    let (ok_output, ok_requests) = run_check_connection_with_fake_broker(
+        &["snu", "check-connection", "--verify"],
+        true,
+        Some(true),
+    );
+    let ok_kinds: Vec<&str> = ok_requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(ok_kinds, expected_verify_kinds);
+    let ok_stdout = successful_json(ok_output);
+    assert_eq!(ok_stdout["connected"], true);
+    assert_eq!(ok_stdout["browser_connected"], true);
+    assert_eq!(ok_stdout["token_valid"], true);
+
+    // Connected + stale token -> prints JSON snapshot and exits 1 with SNU_VERIFY_FAILED.
+    let (stale_output, stale_requests) = run_check_connection_with_fake_broker(
+        &["snu", "check-connection", "--verify"],
+        true,
+        Some(false),
+    );
+    let stale_kinds: Vec<&str> = stale_requests
+        .iter()
+        .map(|req| req["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(stale_kinds, expected_verify_kinds);
+    assert_eq!(stale_output.status.code(), Some(1));
+    let stale_stdout: Value = serde_json::from_slice(&stale_output.stdout).unwrap();
+    assert_eq!(stale_stdout["connected"], true);
+    assert_eq!(stale_stdout["token_valid"], false);
+    assert!(stale_stdout["hint"].as_str().unwrap().contains("/token"));
+    let stale_stderr: Value = serde_json::from_slice(&stale_output.stderr).unwrap();
+    assert_eq!(stale_stderr["error"]["code"], "SNU_VERIFY_FAILED");
+}
+
+#[test]
+fn snu_rest_post_supports_at_file_data() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let payload_path = temp_dir.path().join("body.json");
+    std::fs::write(&payload_path, r#"{"batch":"plugins"}"#).unwrap();
+    let data_arg = format!("@{}", payload_path.display());
+
+    let (output, requests) = run_snu_with_fake_broker(&[
+        "snu",
+        "rest",
+        "post",
+        "/api/sn_cicd/app/batch/install",
+        "--data",
+        &data_arg,
+    ]);
+    let _ = successful_json(output);
+    let payload = send_action_payload(&requests);
+    assert_eq!(payload["body"], json!({"batch": "plugins"}));
+}
+
+#[tokio::test]
+async fn snu_check_connection_verify_waits_for_helper_reconnect_on_cold_start() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    // Reserve two ephemeral loopback addresses for an isolated broker + WS bridge.
+    let broker_addr = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let ws_addr = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    let sessions_path = config_dir.path().join("snu-broker-sessions.json");
+    let saved_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let persisted = json!({
+        "saved_at": saved_at,
+        "latest_origin": "https://dev.service-now.com:443",
+        "sessions": {
+            "https://dev.service-now.com:443": {
+                "name": "dev",
+                "url": "https://dev.service-now.com",
+                "g_ck": "cold-start-g-ck",
+                "scope": "global"
+            }
+        }
+    });
+    std::fs::write(&sessions_path, serde_json::to_string(&persisted).unwrap()).unwrap();
+
+    struct StopBrokerGuard {
+        broker_addr: String,
+        config_path: std::path::PathBuf,
+    }
+    impl Drop for StopBrokerGuard {
+        fn drop(&mut self) {
+            let _ = cargo_bin_cmd!("snow-cli-ro")
+                .env("SNOW_CLI_SNU_BROKER_ADDR", &self.broker_addr)
+                .env("SNOW_CLI_CONFIG", &self.config_path)
+                .args(["snu", "broker", "stop"])
+                .output();
+        }
+    }
+    let _stop_guard = StopBrokerGuard {
+        broker_addr: broker_addr.to_string(),
+        config_path: config_path.clone(),
+    };
+
+    // Simulate a browser helper tab that reconnects ~400ms after the broker's WS
+    // listener comes up (well after broker IPC ping succeeds on cold start).
+    let helper_task = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::TcpStream::connect(ws_addr).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "spawned broker never bound ws listener"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let mut request = format!("ws://{ws_addr}").into_client_request().unwrap();
+        request.headers_mut().insert(
+            "origin",
+            "chrome-extension://jgaodbdddndbaijmcljdbglhpdhnjobg"
+                .parse()
+                .unwrap(),
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+        while let Some(Ok(frame)) = ws.next().await {
+            let Ok(text) = frame.into_text() else {
+                continue;
+            };
+            let Ok(msg) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            match msg.get("action").and_then(Value::as_str) {
+                Some("agentGetCapabilities") => {
+                    let reply = json!({
+                        "action": "agentGetCapabilitiesResponse",
+                        "agentRequestId": msg["agentRequestId"],
+                        "success": true,
+                        "capabilities": {"protocolVersion": 1, "instanceSecurityGates": 1},
+                        "instanceGates": {
+                            "https://dev.service-now.com": {
+                                "revision": 1,
+                                "gates": {
+                                    "backgroundScripts": "auto",
+                                    "deleteRecords": "approve",
+                                    "createArtifacts": "auto",
+                                    "restRequest": "auto",
+                                    "browserDebugger": "auto"
+                                }
+                            }
+                        }
+                    });
+                    ws.send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                Some("agentQueryRecords") => {
+                    let reply = json!({
+                        "action": "agentQueryRecordsResponse",
+                        "agentRequestId": msg["agentRequestId"],
+                        "success": true,
+                        "tableName": "sys_user",
+                        "count": 1,
+                        "records": [{"sys_id": "abc123"}]
+                    });
+                    ws.send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let broker_addr_str = broker_addr.to_string();
+    let ws_addr_str = ws_addr.to_string();
+    let config_path_cli = config_path.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        cargo_bin_cmd!("snow-cli-ro")
+            .env("SNOW_CLI_SNU_BROKER_ADDR", broker_addr_str)
+            .env("SNOW_CLI_SNU_WS_ADDR", ws_addr_str)
+            .env("SNOW_CLI_CONFIG", config_path_cli)
+            .env("SNOW_CLI_SNU_BROKER_IDLE_SECS", "30")
+            .args(["snu", "check-connection", "--verify", "--timeout-secs", "5"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+
+    helper_task.abort();
+
+    let stdout = successful_json(output);
+    assert_eq!(stdout["connected"], true);
+    assert_eq!(stdout["browser_connected"], true);
+    assert_eq!(stdout["token_valid"], true);
 }

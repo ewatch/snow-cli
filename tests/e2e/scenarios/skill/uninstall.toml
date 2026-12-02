@@ -1,0 +1,25 @@
+name = "skill-uninstall"
+description = "Remove an installed skill with all of its packs"
+requires = ["none"]
+
+[[setup]]
+description = "Create a disposable target directory for the skill install"
+shell = "mktemp -d \"${TMPDIR:-/tmp}/snow-cli-e2e-skill.XXXXXX\""
+capture = { target_dir = "raw" }
+
+[[setup]]
+description = "Install the bundled skill with its packs"
+args = ["skill", "install", "--bundled", "--all-packs", "--target-dir", "{{target_dir}}"]
+
+[command]
+args = ["skill", "uninstall", "--target-dir", "{{target_dir}}", "--output", "json"]
+
+[expect]
+exit_code = 0
+stdout_contains = ["SKILL.md", "packs/itsm/PACK.md"]
+json_field_present = [".status", ".install_dir"]
+
+[[cleanup]]
+description = "Remove the disposable skill target directory"
+shell = "rm -rf \"{{target_dir}}\""
+allow_failure = true

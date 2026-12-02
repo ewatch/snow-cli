@@ -8,12 +8,12 @@ All commands below are read-only and use `snow-cli-ro`.
 
 | Table | What it stores | Key fields to project |
 |---|---|---|
-| `sn_customerservice_case` | Customer Service Cases (extends `task`) | `sys_id,number,short_description,state,priority,account.name,contact.name,consumer.name,entitlement.name,product.name,assignment_group.name,active` |
+| `sn_customerservice_case` | Customer Service Cases (extends `task`) | `sys_id,number,short_description,state,priority,account.name,contact.name,consumer.name,entitlement.entitlement_name,product.name,assignment_group.name,active` |
 | `customer_account` | B2B Customer Accounts (extends `core_company`) | `sys_id,name,customer,partner,account_parent.name,primary_contact.name,active` |
 | `customer_contact` | B2B External Contacts (extends `sys_user`) | `sys_id,user_name,name,email,account.name,active,locked_out` |
 | `csm_consumer` | B2C Consumers | `sys_id,name,user.user_name,email,active` |
-| `service_entitlement` | Support Entitlements (hours/cases/SLA tier) | `sys_id,name,account.name,product.name,start_date,end_date,remaining_units,active` |
-| `account_relationship` | Parent/partner account access links | `from_company.name,to_company.name,relationship_type.name,reverse_relationship` |
+| `service_entitlement` | Support Entitlements (hours/cases/SLA tier) | `sys_id,entitlement_name,account.name,product.name,start_date,end_date,remaining_units,active` |
+| `account_relationship` | Parent/partner account access links | `from_company.name,to_company.name,relationship_type.relationship_type,reverse_relationship` |
 | `sn_query_rule` | CSM Query Rules (read filters when `sn_cs_queryrules.use_query_rules=true`) | `sys_id,name,table,active,sys_scope` |
 
 ## 2. Inspect a Case with its full B2B/B2C context
@@ -21,7 +21,7 @@ All commands below are read-only and use `snow-cli-ro`.
 ```bash
 # 1. Inspect the Case
 snow-cli-ro table get sn_customerservice_case CS0001001 \
-  --fields sys_id,number,short_description,state,priority,account,account.name,contact,contact.name,consumer.name,entitlement.name,assignment_group.name \
+  --fields sys_id,number,short_description,state,priority,account,account.name,contact,contact.name,consumer.name,entitlement.entitlement_name,assignment_group.name \
   --display-value both
 
 # 2. Check the Customer Account, hierarchy, and active Entitlements
@@ -30,12 +30,12 @@ snow-cli-ro table get customer_account <account_sys_id> \
 
 snow-cli-ro table list service_entitlement \
   --query 'account=<account_sys_id>^active=true' \
-  --fields name,product.name,start_date,end_date,remaining_units --limit 20
+  --fields entitlement_name,product.name,start_date,end_date,remaining_units --limit 20
 
 # 3. Check Account Relationships (partner/child visibility)
 snow-cli-ro table list account_relationship \
   --query 'from_company=<account_sys_id>^ORto_company=<account_sys_id>' \
-  --fields from_company.name,to_company.name,relationship_type.name --limit 30
+  --fields from_company.name,to_company.name,relationship_type.relationship_type --limit 30
 ```
 
 ## 3. Diagnose "Why can/can't Contact X see Case Y?"

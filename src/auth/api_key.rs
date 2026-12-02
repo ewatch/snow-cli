@@ -63,9 +63,11 @@ impl ApiKeyAuth {
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))??;
                 stored.ok_or_else(|| {
+                    let hint = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+                        .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
                         "No API token found for profile '{profile}'. \
-                         Run `snow-cli auth login --profile {profile} --token <token>` first."
+                         Run `snow-cli auth login --profile {profile} --token <token>` first.{hint}"
                     ))
                     .into()
                 })

@@ -67,7 +67,7 @@ snow-cli-ro table list sysapproval_group \
   --fields sys_id,assignment_group.name,approval,sys_updated_on --display-value both --limit 20
 
 # Approval rules (classic rule-based approvals)
-snow-cli-ro table list sysapproval_rule \
+snow-cli-ro table list sysrule_approvals \
   --query 'tableINchange_request,incident,sc_req_item^active=true' \
   --fields sys_id,name,table,condition,order --order-by order --limit 30
 ```

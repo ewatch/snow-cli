@@ -806,12 +806,72 @@ username = "admin"
 "#,
     );
 
-    cargo_bin_cmd!("snow-cli")
+    let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
         .args(["profile", "find", "--instance", "prod123466"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("No profile found for instance"));
+        .code(2);
+    let stderr: serde_json::Value = serde_json::from_slice(&assert.get_output().stderr).unwrap();
+    assert_eq!(stderr["error"]["code"], "PROFILE_NOT_FOUND");
+    assert_eq!(stderr["error"]["class"], "config");
+    assert_eq!(stderr["error"]["retry"], "never");
+    assert!(
+        stderr["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No profile found for instance 'prod123466'")
+    );
+
+    // Read-only binary returns the same typed error and hints snow-cli-ro.
+    let ro_assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .args(["profile", "find", "--instance", "prod123466"])
+        .assert()
+        .code(2);
+    let ro_stderr: serde_json::Value =
+        serde_json::from_slice(&ro_assert.get_output().stderr).unwrap();
+    assert_eq!(ro_stderr["error"]["code"], "PROFILE_NOT_FOUND");
+    assert_eq!(ro_stderr["error"]["class"], "config");
+    assert!(
+        ro_stderr["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("snow-cli-ro profile list")
+    );
+}
+
+#[test]
+fn test_config_find_profile_empty_and_invalid_selector_return_config_errors() {
+    let (_empty_dir, empty_config_path) = common::create_temp_config("default_profile = \"\"\n");
+    let empty_assert = cargo_bin_cmd!("snow-cli-ro")
+        .env("SNOW_CLI_CONFIG", &empty_config_path)
+        .args(["profile", "find", "--instance", "dev405725"])
+        .assert()
+        .code(2);
+    let empty_stderr: serde_json::Value =
+        serde_json::from_slice(&empty_assert.get_output().stderr).unwrap();
+    assert_eq!(empty_stderr["error"]["code"], "CONFIG_NOT_FOUND");
+    assert_eq!(empty_stderr["error"]["class"], "config");
+    assert_eq!(empty_stderr["error"]["retry"], "never");
+
+    let (_dir, config_path) = common::create_temp_config(
+        r#"
+default_profile = "dev"
+
+[profiles.dev]
+instance = "https://dev123466.service-now.com"
+auth_method = "basic"
+"#,
+    );
+    let invalid_assert = cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .args(["profile", "find", "--instance", "https://bad host/path"])
+        .assert()
+        .code(2);
+    let invalid_stderr: serde_json::Value =
+        serde_json::from_slice(&invalid_assert.get_output().stderr).unwrap();
+    assert_eq!(invalid_stderr["error"]["code"], "INVALID_INSTANCE");
+    assert_eq!(invalid_stderr["error"]["class"], "config");
 }
 
 #[test]

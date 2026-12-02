@@ -152,6 +152,28 @@ pub fn resolve_mode() -> anyhow::Result<ResolvedMode> {
     resolve_mode_from_config_path(&AppConfig::config_path())
 }
 
+/// Return an actionable hint when the active credential store is `legacy-keychain`
+/// while an encrypted `credentials.enc` vault already exists on disk.
+pub fn legacy_keychain_vault_mismatch_hint() -> Option<&'static str> {
+    legacy_keychain_vault_mismatch_hint_for(&AppConfig::config_path())
+}
+
+/// Pure helper for [`legacy_keychain_vault_mismatch_hint`] parameterized by config path.
+pub fn legacy_keychain_vault_mismatch_hint_for(config_path: &Path) -> Option<&'static str> {
+    let resolved = resolve_mode_from_config_path(config_path).ok()?;
+    if resolved.mode != CredentialStoreMode::LegacyKeychain {
+        return None;
+    }
+    let config_dir = config_path.parent()?;
+    if vault_path_for(config_dir).exists() {
+        Some(
+            " Active credential_store is 'legacy-keychain', but credentials.enc exists on disk; run `snow-cli profile storage status` to inspect your credential store.",
+        )
+    } else {
+        None
+    }
+}
+
 pub fn vault_path_for(config_dir: &Path) -> PathBuf {
     config_dir.join(VAULT_FILE_NAME)
 }
@@ -1147,5 +1169,32 @@ mod tests {
                 VaultLookup::Missing => panic!("missing entry for p{idx}"),
             }
         }
+    }
+
+    #[test]
+    fn legacy_keychain_vault_mismatch_hint_requires_legacy_mode_and_vault_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            "default_profile = \"\"\ncredential_store = \"legacy-keychain\"\n",
+        )
+        .unwrap();
+
+        // Without credentials.enc, no mismatch hint.
+        assert!(legacy_keychain_vault_mismatch_hint_for(&config_path).is_none());
+
+        // With credentials.enc present under legacy-keychain, hint is returned.
+        std::fs::write(vault_path_for(dir.path()), b"vault-bytes").unwrap();
+        let hint = legacy_keychain_vault_mismatch_hint_for(&config_path).unwrap();
+        assert!(hint.contains("profile storage status"), "{hint}");
+
+        // Switching config back to keyring clears the hint.
+        std::fs::write(
+            &config_path,
+            "default_profile = \"\"\ncredential_store = \"keyring\"\n",
+        )
+        .unwrap();
+        assert!(legacy_keychain_vault_mismatch_hint_for(&config_path).is_none());
     }
 }

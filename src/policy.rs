@@ -334,7 +334,7 @@ fn read_only_command_decision(command: &Commands) -> PolicyDecision {
             ),
         },
         Commands::Api(args) => match &args.command {
-            ApiCommands::Get(_) => PolicyDecision::Allow,
+            ApiCommands::Get(_) | ApiCommands::Poll(_) => PolicyDecision::Allow,
             ApiCommands::Post { .. } | ApiCommands::Put { .. } | ApiCommands::Delete { .. } => {
                 deny(
                     "api write",
@@ -455,7 +455,9 @@ fn read_only_command_decision(command: &Commands) -> PolicyDecision {
             ),
         },
         Commands::Skill(args) => match &args.command {
-            SkillCommands::Install { .. } => PolicyDecision::Allow,
+            SkillCommands::Install { .. } | SkillCommands::Uninstall { .. } => {
+                PolicyDecision::Allow
+            }
         },
         Commands::Completions { .. } => PolicyDecision::Allow,
     }
@@ -656,7 +658,7 @@ mod tests {
         }));
         assert_allowed(Commands::Table(TableArgs {
             command: TableCommands::Find(TableFindArgs {
-                text: "flow".parse().unwrap(),
+                text: vec!["flow".parse().unwrap()],
                 limit: None,
                 offset: 0,
                 all: false,
@@ -1064,6 +1066,26 @@ mod tests {
                 capability: CommandCapability::RemoteWrite,
                 reason: "read-only policy does not allow GraphQL because documents may contain mutations and the endpoint requires POST",
             }
+        );
+    }
+
+    #[test]
+    fn read_only_allows_api_poll() {
+        let command = Commands::Api(ApiArgs {
+            command: ApiCommands::Poll(crate::cli::args::ApiPollArgs {
+                path: "/api/sn_cicd/progress/123".to_string(),
+                until: None,
+                fail_on: None,
+                preset: Some(crate::cli::args::ApiPollPreset::Cicd),
+                interval_secs: 5,
+                max_wait_secs: 600,
+                progress_field: None,
+                header: vec![],
+            }),
+        });
+        assert_eq!(
+            policy().decision_for_command(&command),
+            PolicyDecision::Allow
         );
     }
 

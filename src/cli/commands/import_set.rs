@@ -1,7 +1,5 @@
-use std::io::IsTerminal;
-
 use crate::cli::args::{ImportSetArgs, OutputFormat};
-use crate::cli::io::{DEFAULT_MAX_STDIN_BYTES, read_to_string_limited};
+use crate::cli::io::read_data_arg;
 use crate::models::validation::ValidationError;
 
 #[derive(Debug, serde::Deserialize)]
@@ -151,36 +149,22 @@ fn summarize_results(entries: &[ImportSetResultEntry]) -> ImportSetLoadSummary {
 }
 
 fn read_data(data: Option<String>) -> anyhow::Result<String> {
-    let stdin = std::io::stdin();
-    read_data_from(data, stdin.lock(), stdin.is_terminal())
+    read_data_arg(data, "Import-set input", "import-set load <table>")
 }
 
+#[cfg(test)]
 fn read_data_from<R: std::io::Read>(
     data: Option<String>,
     reader: R,
     is_tty: bool,
 ) -> anyhow::Result<String> {
-    if let Some(d) = data {
-        return Ok(d);
-    }
-
-    if is_tty {
-        return Err(ValidationError::new(
-            "No data provided. Use --data or pipe JSON to snow-cli import-set load <table>.",
-        )
-        .into());
-    }
-
-    let buf = read_to_string_limited(reader, DEFAULT_MAX_STDIN_BYTES, "import-set stdin input")?;
-
-    if buf.trim().is_empty() {
-        return Err(ValidationError::new(
-            "No data received from stdin. Pipe valid JSON to snow-cli import-set load <table>.",
-        )
-        .into());
-    }
-
-    Ok(buf)
+    crate::cli::io::read_data_arg_from(
+        data,
+        reader,
+        is_tty,
+        "Import-set input",
+        "import-set load <table>",
+    )
 }
 
 #[cfg(test)]

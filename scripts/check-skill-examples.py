@@ -44,7 +44,10 @@ UNREACHABLE_SNU_WS_ADDR = "192.0.2.1:9"
 # Exit 2 failures that come from the offline environment rather than from the
 # example: the fixture an example refers to does not exist here. Matched as
 # message substrings; keep this list short and specific.
-ENVIRONMENT_VALIDATION_ERRORS = ("Seed run `placeholder` was not found",)
+ENVIRONMENT_VALIDATION_ERRORS = (
+    "Seed run `placeholder` was not found",
+    "No profile found for instance 'placeholder'",
+)
 
 # Examples that read a body from stdin (`import-set load <table>`) get this.
 STDIN_BODY = "{}"
@@ -60,6 +63,7 @@ PLACEHOLDER = re.compile(r"<([^<>\s\\]+)>")
 def render_offline_config(occupied_port: int) -> str:
     profiles = {
         "offline": {"auth_method": "api_key"},
+        "placeholder": {"auth_method": "api_key"},
         "destination": {"auth_method": "api_key"},
         "dev-session": {"auth_method": "native_session"},
         # OAuth2 authorization-code profiles bind to a port already held by this

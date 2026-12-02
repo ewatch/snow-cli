@@ -71,8 +71,10 @@ impl BasicAuth {
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))??;
                 stored.ok_or_else(|| {
+                    let hint = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+                        .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
-                        "No password found for profile '{profile}'. Run `snow-cli auth login --profile {profile}` first."
+                        "No password found for profile '{profile}'. Run `snow-cli auth login --profile {profile}` first.{hint}"
                     ))
                     .into()
                 })

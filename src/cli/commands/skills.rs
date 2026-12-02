@@ -15,6 +15,21 @@ include!(concat!(env!("OUT_DIR"), "/bundled_skill.rs"));
 
 pub async fn handle(args: SkillArgs, output_format: &OutputFormat) -> anyhow::Result<()> {
     match args.command {
+        SkillCommands::Uninstall {
+            target,
+            target_dir,
+            name,
+            dry_run,
+            force,
+        } => {
+            validate_install_name(&name)?;
+            let root = match target {
+                Some(target) => target_root(&target)?,
+                None => target_dir.context("Missing skill target directory")?,
+            };
+            let result = uninstall_skill(&root.join(name), dry_run, force)?;
+            print_output(&result, output_format)
+        }
         SkillCommands::Install {
             source,
             bundled,
@@ -117,6 +132,8 @@ struct InstallResult {
     packs: Vec<String>,
     files: Vec<InstalledFile>,
     lockfile: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +356,21 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
         write_install_file(&install_dir, LOCK_FILE, lock_text.as_bytes(), false)?;
     }
 
+    let mut warnings = Vec::new();
+    let bundled_command = bundled_install_command(&options);
+    if let Some(warning) = version_skew_warning(
+        bundle.manifest.version.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+        &bundled_command,
+    ) {
+        tracing::warn!(
+            manifest_version = bundle.manifest.version.as_deref().unwrap_or(""),
+            cli_version = env!("CARGO_PKG_VERSION"),
+            "{warning}"
+        );
+        warnings.push(warning);
+    }
+
     Ok(InstallResult {
         status: if options.dry_run {
             "dry_run"
@@ -353,7 +385,303 @@ async fn install_skill(options: InstallOptions) -> anyhow::Result<InstallResult>
         packs: selected_packs.into_iter().collect(),
         files: reported_files,
         lockfile: install_dir.join(LOCK_FILE).to_string_lossy().into_owned(),
+        warnings,
     })
+}
+
+fn uninstall_skill(dir: &Path, dry_run: bool, force: bool) -> anyhow::Result<serde_json::Value> {
+    uninstall_skill_with_hook(dir, dry_run, force, || Ok(()))
+}
+
+fn uninstall_skill_with_hook<F>(
+    dir: &Path,
+    dry_run: bool,
+    force: bool,
+    before_remove: F,
+) -> anyhow::Result<serde_json::Value>
+where
+    F: FnOnce() -> anyhow::Result<()>,
+{
+    ensure_no_symlink_components(dir, Some(LOCK_FILE))?;
+    if !dir.join(LOCK_FILE).is_file() {
+        bail!("No skill install lockfile in {}", dir.display());
+    }
+    let locked = read_existing_lock(dir)?;
+    let mut pending = vec![dir.to_owned()];
+    let mut subdirs = Vec::new();
+    let mut selected = Vec::new();
+    let mut files = Vec::new();
+    let mut conflicts = Vec::new();
+    while let Some(parent) = pending.pop() {
+        for entry in fs::read_dir(&parent)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                subdirs.push(path.clone());
+                pending.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(dir)?
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if relative != LOCK_FILE {
+                let unchanged = match locked.get(&relative) {
+                    Some(hash) if kind.is_file() => {
+                        sha256_hex(&fs::read(&path)?).eq_ignore_ascii_case(hash)
+                    }
+                    _ => false,
+                };
+                if !unchanged {
+                    conflicts.push(relative.clone());
+                }
+                selected.push((relative.clone(), path));
+            }
+            files.push(relative);
+        }
+    }
+    conflicts.sort();
+    files.sort();
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    subdirs.sort_by(|a, b| {
+        b.components()
+            .count()
+            .cmp(&a.components().count())
+            .then_with(|| b.cmp(a))
+    });
+    if !dry_run {
+        if !force && !conflicts.is_empty() {
+            bail!(
+                "Locally modified or extra files: {}. Pass --force to remove them.",
+                conflicts.join(", ")
+            );
+        }
+        before_remove()?;
+        remove_selected_skill_entries(dir, &selected, &subdirs, &locked, force)?;
+    }
+    Ok(serde_json::json!({
+        "status": if dry_run { "dry_run" } else { "success" },
+        "install_dir": dir, "files": files, "modified_or_extra": conflicts,
+    }))
+}
+
+fn ensure_no_symlink_ancestors(root: &Path, target: &Path) -> anyhow::Result<()> {
+    let root_meta = fs::symlink_metadata(root)
+        .with_context(|| format!("Failed to inspect {}", root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        bail!(
+            "Refusing to uninstall through non-directory or symlink {}",
+            root.display()
+        );
+    }
+    let rel = target.strip_prefix(root).with_context(|| {
+        format!(
+            "Uninstall target {} is outside {}",
+            target.display(),
+            root.display()
+        )
+    })?;
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = rel.components().collect();
+    for (idx, component) in components.iter().enumerate() {
+        let Component::Normal(part) = component else {
+            bail!("Refusing to uninstall unsafe path {}", target.display());
+        };
+        current.push(part);
+        let is_leaf = idx + 1 == components.len();
+        if !is_leaf {
+            let meta = fs::symlink_metadata(&current)
+                .with_context(|| format!("Failed to inspect {}", current.display()))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                bail!(
+                    "Refusing to traverse symlink or non-directory {}",
+                    current.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_unchanged_before_removal(
+    dir: &Path,
+    relative: &str,
+    path: &Path,
+    locked: &BTreeMap<String, String>,
+) -> anyhow::Result<bool> {
+    ensure_no_symlink_ancestors(dir, path)?;
+    let meta = match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to inspect {}", path.display()));
+        }
+        Ok(meta) => meta,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        bail!(
+            "File {} changed during uninstall. Pass --force to remove it.",
+            relative
+        );
+    }
+    let Some(expected_hash) = locked.get(relative) else {
+        bail!(
+            "File {} is not tracked by the install lockfile. Pass --force to remove it.",
+            relative
+        );
+    };
+    let actual_hash =
+        sha256_hex(&fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?);
+    if !actual_hash.eq_ignore_ascii_case(expected_hash) {
+        bail!(
+            "File {} was modified during uninstall. Pass --force to remove it.",
+            relative
+        );
+    }
+    Ok(true)
+}
+
+fn remove_symlink_entry(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        #[cfg(windows)]
+        Err(_) => match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_selected_skill_entries(
+    dir: &Path,
+    selected: &[(String, PathBuf)],
+    subdirs: &[PathBuf],
+    locked: &BTreeMap<String, String>,
+    force: bool,
+) -> anyhow::Result<()> {
+    if !force {
+        for (relative, path) in selected {
+            let _ = verify_unchanged_before_removal(dir, relative, path, locked)?;
+        }
+    }
+
+    for (relative, path) in selected {
+        if !force {
+            if !verify_unchanged_before_removal(dir, relative, path, locked)? {
+                continue;
+            }
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Failed to remove {}", path.display()));
+                }
+            }
+        } else {
+            ensure_no_symlink_ancestors(dir, path)?;
+            let meta = match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Failed to inspect {}", path.display()));
+                }
+                Ok(meta) => meta,
+            };
+            if meta.file_type().is_symlink() {
+                remove_symlink_entry(path)
+                    .with_context(|| format!("Failed to remove symlink {}", path.display()))?;
+            } else if meta.is_file() {
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err)
+                            .with_context(|| format!("Failed to remove {}", path.display()));
+                    }
+                }
+            } else {
+                bail!(
+                    "Path {} changed to a directory during uninstall; refusing to delete it recursively.",
+                    relative
+                );
+            }
+        }
+    }
+
+    for subdir in subdirs {
+        ensure_no_symlink_ancestors(dir, subdir)?;
+        let meta = match fs::symlink_metadata(subdir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to inspect {}", subdir.display()));
+            }
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            bail!(
+                "Refusing to remove non-directory or symlink {}",
+                subdir.display()
+            );
+        }
+        match fs::remove_dir(subdir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                bail!(
+                    "Directory {} is not empty (extra files were added during uninstall); refusing to remove remaining files.",
+                    subdir.display()
+                );
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to remove {}", subdir.display()));
+            }
+        }
+    }
+
+    let mut remaining = Vec::new();
+    for entry in
+        fs::read_dir(dir).with_context(|| format!("Failed to inspect {}", dir.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != LOCK_FILE {
+            remaining.push(name);
+        }
+    }
+    if !remaining.is_empty() {
+        remaining.sort();
+        bail!(
+            "Unexpected entries appeared in {} during uninstall: {}; refusing to remove remaining files.",
+            dir.display(),
+            remaining.join(", ")
+        );
+    }
+
+    ensure_no_symlink_components(dir, Some(LOCK_FILE))?;
+    let lock_path = dir.join(LOCK_FILE);
+    match fs::remove_file(&lock_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to remove {}", lock_path.display()));
+        }
+    }
+
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+            bail!(
+                "Directory {} is not empty (extra files were added during uninstall); refusing to remove remaining files.",
+                dir.display()
+            );
+        }
+        Err(err) => Err(err).with_context(|| format!("Failed to remove {}", dir.display())),
+    }
 }
 
 fn read_existing_lock(install_dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
@@ -983,22 +1311,121 @@ fn pack_name_for_path(path: &str) -> Option<String> {
 }
 
 fn target_root(target: &SkillTarget) -> anyhow::Result<PathBuf> {
-    let home = home_dir()?;
-    Ok(match target {
-        SkillTarget::Codex => home.join(".codex").join("skills"),
-        SkillTarget::Claude => home.join(".claude").join("skills"),
-        SkillTarget::Agents => home.join(".agents").join("skills"),
-    })
+    target_root_with_env(target, |name| std::env::var_os(name))
 }
 
-fn home_dir() -> anyhow::Result<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME") {
+fn target_root_with_env(
+    target: &SkillTarget,
+    env_var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> anyhow::Result<PathBuf> {
+    match target {
+        SkillTarget::Opencode => {
+            if let Some(xdg) = env_var("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| !path.as_os_str().is_empty() && path.is_absolute())
+            {
+                return Ok(xdg.join("opencode").join("skills"));
+            }
+            let home = home_dir_with_env(&env_var)?;
+            Ok(home.join(".config").join("opencode").join("skills"))
+        }
+        SkillTarget::Codex => Ok(home_dir_with_env(&env_var)?.join(".codex").join("skills")),
+        SkillTarget::Claude => Ok(home_dir_with_env(&env_var)?.join(".claude").join("skills")),
+        SkillTarget::Agents => Ok(home_dir_with_env(&env_var)?.join(".agents").join("skills")),
+    }
+}
+
+fn home_dir_with_env(
+    env_var: &impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> anyhow::Result<PathBuf> {
+    if let Some(home) = env_var("HOME").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(home));
     }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
+    if let Some(home) = env_var("USERPROFILE").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(home));
     }
     bail!("Could not determine home directory for --target. Use --target-dir instead.");
+}
+
+fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn skill_target_flag_value(target: &SkillTarget) -> &'static str {
+    match target {
+        SkillTarget::Codex => "codex",
+        SkillTarget::Claude => "claude",
+        SkillTarget::Agents => "agents",
+        SkillTarget::Opencode => "opencode",
+    }
+}
+
+fn format_cli_arg(value: &str) -> String {
+    if value.chars().any(char::is_whitespace) {
+        format!("\"{}\"", value.replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn bundled_install_command(options: &InstallOptions) -> String {
+    let mut parts = vec!["snow-cli skill install --bundled".to_string()];
+    if let Some(target) = &options.target {
+        parts.push(format!("--target {}", skill_target_flag_value(target)));
+    } else if let Some(target_dir) = &options.target_dir {
+        parts.push(format!(
+            "--target-dir {}",
+            format_cli_arg(&target_dir.to_string_lossy())
+        ));
+    }
+    if let Some(name) = &options.name {
+        parts.push(format!("--name {}", format_cli_arg(name)));
+    }
+    if options.all_packs {
+        parts.push("--all-packs".to_string());
+    } else {
+        for pack in &options.packs {
+            parts.push(format!("--pack {}", format_cli_arg(pack)));
+        }
+    }
+    if options.force {
+        parts.push("--force".to_string());
+    }
+    parts.join(" ")
+}
+
+fn version_skew_warning(
+    manifest_version: Option<&str>,
+    cli_version: &str,
+    bundled_command: &str,
+) -> Option<String> {
+    let manifest_version = manifest_version?.trim();
+    if manifest_version.is_empty() || manifest_version == cli_version {
+        return None;
+    }
+
+    match (
+        parse_semver_triple(manifest_version),
+        parse_semver_triple(cli_version),
+    ) {
+        (Some(manifest_triple), Some(cli_triple)) if manifest_triple > cli_triple => Some(format!(
+            "Skill bundle version {manifest_version} is newer than this snow-cli binary ({cli_version}); some documented commands or flags may not be available. Upgrade snow-cli or install the matching bundle with `{bundled_command}`."
+        )),
+        (Some(manifest_triple), Some(cli_triple)) if manifest_triple < cli_triple => Some(format!(
+            "Skill bundle version {manifest_version} is older than this snow-cli binary ({cli_version}); consider installing the matching bundle with `{bundled_command}`."
+        )),
+        _ => Some(format!(
+            "Skill bundle version {manifest_version} differs from this snow-cli binary ({cli_version}); consider installing the matching bundle with `{bundled_command}`."
+        )),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1076,5 +1503,170 @@ mod tests {
     fn default_name_uses_last_path_segment() {
         assert_eq!(default_install_name("snow/snow-cli"), "snow-cli");
         assert_eq!(default_install_name("snow-cli"), "snow-cli");
+    }
+
+    #[test]
+    fn opencode_target_root_uses_xdg_config_home_or_home_dot_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let xdg = temp.path().join("custom-xdg");
+        let home = temp.path().join("home");
+
+        let with_xdg = target_root_with_env(&SkillTarget::Opencode, |name| match name {
+            "XDG_CONFIG_HOME" => Some(xdg.as_os_str().to_os_string()),
+            "HOME" => Some(home.as_os_str().to_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(with_xdg, xdg.join("opencode").join("skills"));
+
+        let fallback = target_root_with_env(&SkillTarget::Opencode, |name| match name {
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("relative/ignored")),
+            "HOME" => Some(home.as_os_str().to_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            fallback,
+            home.join(".config").join("opencode").join("skills")
+        );
+    }
+
+    #[test]
+    fn version_skew_warning_detects_newer_older_and_matching_versions() {
+        let cmd = "snow-cli skill install --bundled --target opencode --all-packs";
+        assert!(version_skew_warning(None, "0.12.0", cmd).is_none());
+        assert!(version_skew_warning(Some("0.12.0"), "0.12.0", cmd).is_none());
+
+        let newer = version_skew_warning(Some("99.0.0"), "0.12.0", cmd).unwrap();
+        assert!(newer.contains("newer"), "{newer}");
+        assert!(newer.contains(cmd), "{newer}");
+
+        let older = version_skew_warning(Some("0.8.0"), "0.12.0", cmd).unwrap();
+        assert!(older.contains("older"), "{older}");
+        assert!(older.contains(cmd), "{older}");
+
+        let built = bundled_install_command(&InstallOptions {
+            source: Some("./skills/snow-cli".to_string()),
+            bundled: false,
+            dry_run: false,
+            force: true,
+            target_dir: None,
+            target: Some(SkillTarget::Opencode),
+            name: Some("custom-name".to_string()),
+            packs: vec!["itsm".to_string(), "hrsd".to_string()],
+            all_packs: false,
+        });
+        assert_eq!(
+            built,
+            "snow-cli skill install --bundled --target opencode --name custom-name --pack itsm --pack hrsd --force"
+        );
+    }
+
+    fn seed_managed_skill_dir(root: &Path) -> PathBuf {
+        let dir = root.join("snow-cli");
+        fs::create_dir_all(dir.join("packs/itsm")).unwrap();
+        let skill_bytes = b"# snow-cli\n";
+        let pack_bytes = b"# itsm\n";
+        fs::write(dir.join("SKILL.md"), skill_bytes).unwrap();
+        fs::write(dir.join("packs/itsm/PACK.md"), pack_bytes).unwrap();
+        let lock = SkillLock {
+            name: "snow-cli".to_string(),
+            version: Some("0.13.0".to_string()),
+            source: "bundled".to_string(),
+            packs: vec!["itsm".to_string()],
+            files: vec![
+                LockedFile {
+                    path: "SKILL.md".to_string(),
+                    sha256: sha256_hex(skill_bytes),
+                },
+                LockedFile {
+                    path: "packs/itsm/PACK.md".to_string(),
+                    sha256: sha256_hex(pack_bytes),
+                },
+            ],
+        };
+        fs::write(dir.join(LOCK_FILE), toml::to_string_pretty(&lock).unwrap()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn uninstall_preserves_file_created_in_root_after_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let race_file = dir.join("created-mid-uninstall.txt");
+
+        let err = uninstall_skill_with_hook(&dir, false, false, || {
+            fs::write(&race_file, "keep me")?;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("created-mid-uninstall.txt"), "{err}");
+        assert_eq!(fs::read_to_string(&race_file).unwrap(), "keep me");
+        assert!(dir.join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    fn uninstall_preserves_file_created_in_subdir_after_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let race_file = dir.join("packs/itsm/created-mid-uninstall.txt");
+
+        let err = uninstall_skill_with_hook(&dir, false, false, || {
+            fs::write(&race_file, "keep me in subdir")?;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("not empty"), "{err}");
+        assert_eq!(fs::read_to_string(&race_file).unwrap(), "keep me in subdir");
+        assert!(dir.join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    fn uninstall_rechecks_and_preserves_file_modified_after_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let tracked = dir.join("SKILL.md");
+
+        let err = uninstall_skill_with_hook(&dir, false, false, || {
+            fs::write(&tracked, "local edit")?;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("SKILL.md"), "{err}");
+        assert!(err.contains("modified during uninstall"), "{err}");
+        assert_eq!(fs::read_to_string(&tracked).unwrap(), "local edit");
+        assert!(dir.join("packs/itsm/PACK.md").is_file());
+        assert!(dir.join(LOCK_FILE).is_file());
+    }
+
+    #[test]
+    fn uninstall_force_removes_special_filenames_and_symlinks_without_following_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = seed_managed_skill_dir(temp.path());
+        let special = dir.join("note#1.txt");
+        fs::write(&special, "extra").unwrap();
+
+        #[cfg(unix)]
+        let external_target = {
+            let outside = temp.path().join("outside.txt");
+            fs::write(&outside, "do not delete").unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("link-to-outside")).unwrap();
+            outside
+        };
+
+        uninstall_skill(&dir, false, true).unwrap();
+        assert!(!dir.exists());
+
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_to_string(&external_target).unwrap(),
+            "do not delete"
+        );
     }
 }
