@@ -9,9 +9,10 @@
 //!
 //! - `keyring` (default): AES-256-GCM encrypted vault with a single 32-byte master
 //!   key in the OS keychain (`service = "snow-cli"`, `account = "credentials-key"`
-//!   for `~/.servicenow` or directory-scoped for custom `SNOW_CLI_CONFIG`). Reads
-//!   fall back transparently to legacy per-profile keychain entries and then
-//!   environment variables.
+//!   for `~/.servicenow` or directory-scoped for custom `SNOW_CLI_CONFIG`). For
+//!   `~/.servicenow` only, reads fall back transparently to legacy per-profile
+//!   keychain entries, and deletes remove them too; a custom config copies
+//!   them only through `profile storage migrate`. Then environment variables.
 //! - `file`: AES-256-GCM encrypted vault with an owner-only key file
 //!   (`~/.servicenow/credentials.key`, mode `0600` on Unix). Never touches the OS
 //!   keychain.
@@ -118,6 +119,13 @@ pub(crate) fn env_fallback(profile: &str, credential_type: &str) -> Option<Strin
     Some(value)
 }
 
+/// Whether a vault mode also reads and deletes the legacy per-profile keychain
+/// entries: only `keyring` mode, and only for the default config directory
+/// (see [`vault::owns_legacy_entries`]).
+fn uses_legacy_fallback(mode: CredentialStoreMode, config_dir: &std::path::Path) -> bool {
+    mode == CredentialStoreMode::Keyring && vault::owns_legacy_entries(config_dir)
+}
+
 fn is_unreadable_vault_error(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<ConfigError>()
@@ -167,7 +175,8 @@ pub fn store_credential(profile: &str, credential_type: &str, value: &str) -> an
 }
 
 /// Retrieve a credential from the active credential store, falling back to
-/// legacy per-profile keychain entries (in `keyring` mode) and environment variables.
+/// legacy per-profile keychain entries (`keyring` mode, default config only)
+/// and environment variables.
 pub fn get_credential(profile: &str, credential_type: &str) -> anyhow::Result<Option<String>> {
     let key = format!("{profile}:{credential_type}");
     let mode = vault::resolve_mode()?.mode;
@@ -205,7 +214,7 @@ pub fn get_credential(profile: &str, credential_type: &str) -> anyhow::Result<Op
             }
         }
 
-        if mode == CredentialStoreMode::Keyring {
+        if uses_legacy_fallback(mode, &config_dir) {
             match keychain::get_password(SERVICE_NAME, &key) {
                 Ok(Some(password)) => {
                     tracing::debug!(
@@ -271,7 +280,7 @@ pub fn snapshot_stored_credential(
         match vault::get_entry(mode, &config_dir, &key)? {
             VaultLookup::Found(secret) => Ok(Some(secret)),
             VaultLookup::Missing => {
-                if mode == CredentialStoreMode::Keyring {
+                if uses_legacy_fallback(mode, &config_dir) {
                     keychain::get_password(SERVICE_NAME, &key)
                 } else {
                     Ok(None)
@@ -302,7 +311,8 @@ pub fn delete_credential(profile: &str, credential_type: &str) -> anyhow::Result
 
 /// Delete multiple credential types for `profile` in a single atomic vault update.
 ///
-/// In `keyring` mode, legacy per-profile keychain entries are also deleted even if
+/// In `keyring` mode for the default config directory, legacy per-profile
+/// keychain entries are also deleted even if
 /// the vault update fails, and any legacy deletion error (other than `NoEntry`, which
 /// maps to `Ok(())`) is propagated so logout never reports success while a fallback
 /// legacy secret remains readable.
@@ -321,7 +331,7 @@ pub fn delete_credentials(profile: &str, credential_types: &[&str]) -> anyhow::R
         let vault_result = vault::delete_entries(mode, &config_dir, &keys);
         let mut legacy_error: Option<anyhow::Error> = None;
 
-        if mode == CredentialStoreMode::Keyring {
+        if uses_legacy_fallback(mode, &config_dir) {
             for key in &keys {
                 if let Err(error) = keychain::delete_password(SERVICE_NAME, key) {
                     tracing::warn!(

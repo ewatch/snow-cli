@@ -1489,7 +1489,7 @@ async fn handle_token(profile_name: &str, reveal: bool) -> anyhow::Result<()> {
         crate::config::profile::AuthMethod::Basic => {
             let credential =
                 credentials::get_credential(profile_name, "password")?.ok_or_else(|| {
-                    let hint = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+                    let hint = crate::config::vault::missing_credential_hint()
                         .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
                         "No credentials stored for profile '{profile_name}'. Run `snow-cli auth login --profile {profile_name}` first.{hint}"
@@ -1532,7 +1532,7 @@ async fn handle_token(profile_name: &str, reveal: bool) -> anyhow::Result<()> {
             let primary_cred_type = credentials::credential_type_for_auth(&profile.auth_method);
             let credential = credentials::get_credential(profile_name, primary_cred_type)?
                 .ok_or_else(|| {
-                    let hint = crate::config::vault::legacy_keychain_vault_mismatch_hint()
+                    let hint = crate::config::vault::missing_credential_hint()
                         .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
                         "No credentials stored for profile '{profile_name}'. Run `snow-cli auth login --profile {profile_name}` first.{hint}"

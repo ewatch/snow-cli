@@ -90,7 +90,7 @@ Secrets live in `credentials.enc` next to the active `config.toml`. `snow-cli-ro
 With `SNOW_CLI_CONFIG`:
 
 - Each directory has its own profiles, vault, and key. Use an absolute path and set it the same way in every shell, IDE, and agent session; without it, the CLI reads `~/.servicenow` and reports `PROFILE_NOT_FOUND` or `CONFIG_NOT_FOUND`.
-- Logins from releases before 0.12.0 may still sit in per-profile OS keychain entries. `profile storage set file` (or `env`) copies them only for `~/.servicenow`; for a custom config the user first runs `snow-cli profile storage migrate`, then `snow-cli profile storage set <mode>`.
+- Per-profile OS keychain entries from releases before 0.12.0 belong to `~/.servicenow`; a custom config never reads or deletes them on its own. If a missing-login error there names `profile storage migrate`, the user runs `snow-cli profile storage migrate` with that config (`--delete-legacy` is refused there) before any `profile storage set`.
 
 `CREDENTIALS_UNREADABLE`: the vault exists but the active key does not open it. Never delete `credentials.enc`. Check `profile storage status`: a `SNOW_CLI_CREDENTIAL_STORE` or `SNOW_CLI_ENCRYPTION_KEY` set in only some shells selects a different key, so keep the mode in `config.toml`. On Windows, 0.12.0 and 0.13.0 could not read their own keychain key: upgrade. If the key is truly lost, the user renames the file and runs `auth login` per profile.
 

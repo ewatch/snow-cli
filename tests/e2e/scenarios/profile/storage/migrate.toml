@@ -11,15 +11,17 @@ description = "Seed a legacy per-profile credential entry in the isolated keycha
 shell = "printf '%s' 'e2e-legacy-migrate-secret' | SNOW_CLI_CREDENTIAL_STORE=legacy-keychain \"$SNOW_CLI_BIN\" auth login --profile e2e-storage-migrate --password-stdin --no-verify"
 
 [command]
-args = ["profile", "storage", "migrate", "--delete-legacy", "--output", "json"]
+# The scratch config is a custom SNOW_CLI_CONFIG, which never deletes legacy
+# entries (they are shared with ~/.servicenow), so no `--delete-legacy`.
+args = ["profile", "storage", "migrate", "--output", "json"]
 
 [expect]
 exit_code = 0
 stdout_contains = ["e2e-storage-migrate:password"]
-json_field_present = [".status", ".mode", ".vault_path", ".migrated[0]", ".deleted_legacy[0]"]
+json_field_present = [".status", ".mode", ".vault_path", ".migrated[0]"]
 
 [[fuzzy]]
-expectation = "Copies `e2e-storage-migrate:password` from legacy keychain storage into `credentials.enc`, deletes the legacy entry, and keeps the credential readable via `auth status`."
+expectation = "Copies `e2e-storage-migrate:password` from legacy keychain storage into `credentials.enc`, leaves the legacy entry in place, and keeps the credential readable via `auth status`."
 
 [[cleanup]]
 description = "Clear migrated credentials"

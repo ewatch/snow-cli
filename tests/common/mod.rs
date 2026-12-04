@@ -107,6 +107,9 @@ pub fn read_stored_credential(
     if vault_path.exists() {
         let key_account = snow_cli::config::vault::vault_key_account_for(config_dir);
         let key_b64 = read_test_keychain_entry(keychain_store, "snow-cli", &key_account)
+            // A config under a temp HOME's `.servicenow` is the default
+            // location for the CLI, which then uses the unscoped account.
+            .or_else(|| read_test_keychain_entry(keychain_store, "snow-cli", "credentials-key"))
             .or_else(|| {
                 std::fs::read_to_string(config_dir.join("credentials.key"))
                     .ok()
@@ -149,6 +152,94 @@ pub fn read_stored_credential(
     }
 
     read_test_keychain_entry(keychain_store, "snow-cli", &entry_key)
+}
+
+/// Store a credential in the `keyring`-mode vault beside `config_path`, as
+/// `auth login` would: the master key lives in `keychain_store` under the
+/// directory's key account, and an existing vault keeps its other entries.
+///
+/// Use this to seed "a stored login" for a temp config. Legacy per-profile
+/// entries written with [`write_test_keychain_entry`] are read only for the
+/// default `~/.servicenow` directory, never for a temp `SNOW_CLI_CONFIG`.
+#[allow(
+    dead_code,
+    reason = "shared helpers are compiled separately by each integration test crate"
+)]
+pub fn write_stored_credential(
+    config_path: &std::path::Path,
+    keychain_store: &std::path::Path,
+    profile: &str,
+    credential_type: &str,
+    value: &str,
+) {
+    use base64::Engine as _;
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    use ring::rand::SecureRandom as _;
+
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let rng = ring::rand::SystemRandom::new();
+    let config_dir = config_path.parent().unwrap();
+    let key_account = snow_cli::config::vault::vault_key_account_for(config_dir);
+    let key_bytes = match read_test_keychain_entry(keychain_store, "snow-cli", &key_account) {
+        Some(encoded) => base64.decode(encoded).unwrap(),
+        None => {
+            let mut key = vec![0u8; 32];
+            rng.fill(&mut key).unwrap();
+            write_test_keychain_entry(
+                keychain_store,
+                "snow-cli",
+                &key_account,
+                &base64.encode(&key),
+            );
+            key
+        }
+    };
+    let cipher = || LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key_bytes).unwrap());
+
+    let vault_path = config_dir.join("credentials.enc");
+    let mut payload = if vault_path.exists() {
+        let file = std::fs::read(&vault_path).unwrap();
+        let cbor: ciborium::Value = ciborium::from_reader(file.as_slice()).unwrap();
+        let field = |name: &str| {
+            cbor.as_map()
+                .unwrap()
+                .iter()
+                .find(|(k, _)| k.as_text() == Some(name))
+                .unwrap()
+                .1
+                .as_bytes()
+                .unwrap()
+                .clone()
+        };
+        let iv = field("iv");
+        let mut data = field("data");
+        let plaintext = cipher()
+            .open_in_place(
+                Nonce::try_assume_unique_for_key(&iv).unwrap(),
+                Aad::empty(),
+                &mut data,
+            )
+            .unwrap();
+        serde_json::from_slice::<Value>(plaintext).unwrap()
+    } else {
+        serde_json::json!({"version": 1, "entries": {}})
+    };
+    payload["entries"][format!("{profile}:{credential_type}")] = Value::String(value.into());
+
+    let mut iv = [0u8; 12];
+    rng.fill(&mut iv).unwrap();
+    let mut data = serde_json::to_vec(&payload).unwrap();
+    cipher()
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut data)
+        .unwrap();
+    let envelope = ciborium::Value::Map(vec![
+        ("version".into(), ciborium::Value::Integer(1.into())),
+        ("iv".into(), ciborium::Value::Bytes(iv.to_vec())),
+        ("data".into(), ciborium::Value::Bytes(data)),
+    ]);
+    let mut out = Vec::new();
+    ciborium::into_writer(&envelope, &mut out).unwrap();
+    std::fs::write(vault_path, out).unwrap();
 }
 
 /// now-sdk 4.14+ credential directory beside a temp keychain store, so tests

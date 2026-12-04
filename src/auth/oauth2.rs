@@ -465,8 +465,7 @@ impl OAuth2Auth {
 
         let Some(stored_token) = self.get_stored_oauth_token().await? else {
             let profile = self.profile_label();
-            let hint =
-                crate::config::vault::legacy_keychain_vault_mismatch_hint().unwrap_or_default();
+            let hint = crate::config::vault::missing_credential_hint().unwrap_or_default();
             return Err(crate::auth::AuthenticationError::new(format!(
                 "No OAuth token found for profile '{profile}'. Run `snow-cli auth login --profile {profile}` to complete the authorization-code browser flow.{hint}"
             ))

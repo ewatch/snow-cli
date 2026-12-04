@@ -132,7 +132,13 @@ fn export_writes_the_encrypted_file_and_leaves_the_legacy_blob_alone() {
         ])
         .assert()
         .success();
-    common::write_test_keychain_entry(&env.keychain, "snow-cli", "dev:password", "dev-password");
+    common::write_stored_credential(
+        &env.config,
+        &env.keychain,
+        "dev",
+        "password",
+        "dev-password",
+    );
     let before = read(&env.file());
 
     env.env_key_cmd()
@@ -203,7 +209,13 @@ fn without_any_encrypted_store_the_legacy_blob_is_still_used() {
         ])
         .assert()
         .success();
-    common::write_test_keychain_entry(&env.keychain, "snow-cli", "dev:password", "dev-password");
+    common::write_stored_credential(
+        &env.config,
+        &env.keychain,
+        "dev",
+        "password",
+        "dev-password",
+    );
     env.cmd()
         .args(["profile", "sdk", "export", "dev"])
         .assert()
@@ -249,7 +261,13 @@ fn export_with_a_wrong_key_fails_without_replacing_the_file() {
         ])
         .assert()
         .success();
-    common::write_test_keychain_entry(&env.keychain, "snow-cli", "dev:password", "dev-password");
+    common::write_stored_credential(
+        &env.config,
+        &env.keychain,
+        "dev",
+        "password",
+        "dev-password",
+    );
     let before = std::fs::metadata(env.file()).unwrap();
     let bytes = read(&env.file());
 

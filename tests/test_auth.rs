@@ -553,7 +553,13 @@ async fn test_auth_login_sdk_oauth_exchanges_pasted_code_without_listener() {
     let (_dir, config_path) =
         authorization_code_config(&server.uri(), &format!("oauth_redirect_port = {port}"));
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "sdk:client_secret", "stale");
+    common::write_stored_credential(
+        &config_path,
+        &keychain_store,
+        "sdk",
+        "client_secret",
+        "stale",
+    );
 
     let assert = login_command(&config_path, &keychain_store)
         .args([
@@ -843,7 +849,13 @@ async fn test_auth_login_sdk_oauth_without_terminal_requires_code_stdin() {
     mount_authorization_code_token(&server, 0).await;
     let (_dir, config_path) = authorization_code_config(&server.uri(), "");
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "sdk:client_secret", "kept");
+    common::write_stored_credential(
+        &config_path,
+        &keychain_store,
+        "sdk",
+        "client_secret",
+        "kept",
+    );
 
     login_command(&config_path, &keychain_store)
         .args(["auth", "login", "--sdk-oauth", "--no-browser"])
@@ -852,9 +864,9 @@ async fn test_auth_login_sdk_oauth_without_terminal_requires_code_stdin() {
         .stderr(predicate::str::contains("--code-stdin"))
         .stderr(predicate::str::contains("oauth_auth.do").not());
 
-    // Fails before any keychain change.
+    // Fails before any credential change.
     assert_eq!(
-        common::read_test_keychain_entry(&keychain_store, "snow-cli", "sdk:client_secret")
+        common::read_stored_credential(&config_path, &keychain_store, "sdk", "client_secret")
             .as_deref(),
         Some("kept")
     );

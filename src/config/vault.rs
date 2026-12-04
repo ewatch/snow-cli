@@ -174,6 +174,31 @@ pub fn legacy_keychain_vault_mismatch_hint_for(config_path: &Path) -> Option<&'s
     }
 }
 
+/// Hint for a missing credential in a custom config directory, which no longer
+/// falls back to the shared legacy keychain entries (see [`owns_legacy_entries`]).
+const CUSTOM_CONFIG_LEGACY_HINT: &str = " A custom SNOW_CLI_CONFIG does not read keychain entries saved by snow-cli before 0.12.0 (they belong to ~/.servicenow); to copy them here, run `snow-cli profile storage migrate`.";
+
+/// Return an actionable hint to append to a "no credential found" error, or
+/// `None` when the active store gives no reason to suspect a stored login.
+pub fn missing_credential_hint() -> Option<&'static str> {
+    missing_credential_hint_for(&AppConfig::config_path())
+}
+
+/// Pure helper for [`missing_credential_hint`] parameterized by config path.
+///
+/// Names two setups in which a login can exist but not be read: a vault
+/// file while `legacy-keychain` mode is active, and legacy keychain entries
+/// that a custom config directory in `keyring` mode no longer falls back to.
+pub fn missing_credential_hint_for(config_path: &Path) -> Option<&'static str> {
+    if let Some(hint) = legacy_keychain_vault_mismatch_hint_for(config_path) {
+        return Some(hint);
+    }
+    let resolved = resolve_mode_from_config_path(config_path).ok()?;
+    (resolved.mode == CredentialStoreMode::Keyring
+        && !owns_legacy_entries(&config_dir_for(config_path)))
+    .then_some(CUSTOM_CONFIG_LEGACY_HINT)
+}
+
 pub fn vault_path_for(config_dir: &Path) -> PathBuf {
     config_dir.join(VAULT_FILE_NAME)
 }
@@ -724,9 +749,12 @@ pub struct SwitchModeReport {
 /// scoped by directory) can be attributed to the config in `config_dir`.
 ///
 /// Only the default `~/.servicenow` directory qualifies: a custom
-/// `SNOW_CLI_CONFIG` shares those names with the default config, so copying
-/// them could pull another config's secrets into its vault.
-fn owns_legacy_entries(config_dir: &Path) -> bool {
+/// `SNOW_CLI_CONFIG` shares those names with the default config. Implicit
+/// reads, deletes, and carries therefore happen only for the default
+/// directory; a custom one copies them only through an explicit
+/// `profile storage migrate`, so a same-named profile can neither use nor
+/// erase another config's login.
+pub(crate) fn owns_legacy_entries(config_dir: &Path) -> bool {
     vault_key_account_for(config_dir) == VAULT_KEY_ACCOUNT
 }
 
@@ -1029,6 +1057,13 @@ pub fn migrate_legacy_keychain(
 
     let config = AppConfig::load_from(config_path)?;
     let config_dir = config_dir_for(config_path);
+    if delete_legacy && !owns_legacy_entries(&config_dir) {
+        return Err(ConfigError::new(
+            "CONFIG_INVALID",
+            "`--delete-legacy` is only available for the default ~/.servicenow config: legacy keychain entries are shared with it by profile name, so deleting them here could remove its logins. Run `profile storage migrate` without `--delete-legacy`.",
+        )
+        .into());
+    }
 
     // Read legacy keychain items BEFORE acquiring the exclusive vault lock so
     // interactive OS keychain prompts never block other processes on the file lock.
@@ -1389,5 +1424,34 @@ mod tests {
         )
         .unwrap();
         assert!(legacy_keychain_vault_mismatch_hint_for(&config_path).is_none());
+    }
+
+    #[test]
+    fn missing_credential_hint_points_custom_keyring_configs_to_migrate() {
+        // A temp dir is never ~/.servicenow, so it is a custom config.
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&config_path, "default_profile = \"\"\n").unwrap();
+
+        let hint = missing_credential_hint_for(&config_path).unwrap();
+        assert!(hint.contains("profile storage migrate"), "{hint}");
+
+        // File mode never read legacy entries, so nothing changed for it.
+        std::fs::write(
+            &config_path,
+            "default_profile = \"\"\ncredential_store = \"file\"\n",
+        )
+        .unwrap();
+        assert!(missing_credential_hint_for(&config_path).is_none());
+
+        // The vault mismatch hint still wins in legacy-keychain mode.
+        std::fs::write(
+            &config_path,
+            "default_profile = \"\"\ncredential_store = \"legacy-keychain\"\n",
+        )
+        .unwrap();
+        std::fs::write(vault_path_for(dir.path()), b"vault-bytes").unwrap();
+        let hint = missing_credential_hint_for(&config_path).unwrap();
+        assert!(hint.contains("profile storage status"), "{hint}");
     }
 }

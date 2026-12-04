@@ -24,7 +24,7 @@ Secrets such as passwords, API tokens, OAuth client secrets, and stored OAuth to
 
 ## Credential storage modes
 
-By default, `snow-cli` encrypts `~/.servicenow/credentials.enc` under a single 32-byte master key stored in the OS keychain (`service = "snow-cli"`, `account = "credentials-key"`). Because all profiles share one master key, adding profiles and refreshing OAuth tokens never trigger new OS Keychain prompts. Existing per-profile keychain entries from earlier releases continue to work via transparent fallback.
+By default, `snow-cli` encrypts `~/.servicenow/credentials.enc` under a single 32-byte master key stored in the OS keychain (`service = "snow-cli"`, `account = "credentials-key"`). Because all profiles share one master key, adding profiles and refreshing OAuth tokens never trigger new OS Keychain prompts. Existing per-profile keychain entries from earlier releases continue to work via transparent fallback for the default `~/.servicenow` config.
 
 Available storage modes (`credential_store` in `config.toml` or `SNOW_CLI_CREDENTIAL_STORE`):
 
@@ -46,11 +46,15 @@ Releases before 0.12.0 stored each secret as its own keychain entry. Only
 or `env` copies them into the vault first; the switch reports them under
 `carried_from_legacy`. Entries the vault already has are kept as they are.
 
-With a custom `SNOW_CLI_CONFIG`, the switch does not copy them, because those
-entries are shared with the default `~/.servicenow` config by name. Run
-`profile storage migrate` there first if that config's logins still live in
-legacy entries. Once everything works, `profile storage migrate --delete-legacy`
-removes copied entries.
+Those entries are named only by profile, not by config directory, so they
+belong to the default `~/.servicenow` config. A custom `SNOW_CLI_CONFIG` never
+reads or deletes them on its own: a profile there with the same name could
+otherwise send another config's password to a different instance, or erase
+its login. If a custom config's logins still live in legacy entries, run
+`snow-cli profile storage migrate` with that config to copy them into its vault;
+a missing login there points to this command. Once everything works, run
+`profile storage migrate --delete-legacy` with the default config to remove the
+copied entries; a custom config refuses `--delete-legacy`.
 
 ### When credentials are unreadable
 
@@ -65,7 +69,8 @@ decrypt it with the key for the active mode. snow-cli never overwrites it.
 - If the key is lost, rename `credentials.enc` to keep it and run
   `snow-cli auth login` for each profile to start a new vault.
 - On Windows, snow-cli 0.12.0 and 0.13.0 could not read back the master key
-  they stored. Upgrade; the stored key and vault then work again.
+  they stored. Upgrade to 0.14.0 or later; the stored key and vault then work
+  again.
 
 ## Profiles
 
