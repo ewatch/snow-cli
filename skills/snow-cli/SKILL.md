@@ -60,7 +60,7 @@ Exit: 0 ok · 1 command/script failure · 2 usage/validation/profile config (usa
 ## 11. Choose the instance and account
 When a request names an instance, resolve it before the first instance read. Run `snow-cli-ro profile find --instance <host>` with the supplied instance name, host, or URL. Use `profile list` if the user needs help identifying the instance.
 
-Verify the selected profile with `snow-cli-ro auth status --profile <name> --verify`. Check the instance, `verified`, and `verified_user`, then pass that profile on every command. With multiple matches, ask which account to use unless the request names one. For missing profiles, SDK aliases, or failed verification, follow the [setup guide](references/oauth-setup.md#profile-discovery-outcomes).
+Verify the selected profile with `snow-cli-ro auth status --profile <name> --verify`. Check the instance, `verified`, and `verified_user`, then pass that profile on every command. With multiple matches, ask which account to use unless the request names one. For missing profiles, SDK aliases, failed verification, a custom `SNOW_CLI_CONFIG` or `CREDENTIALS_UNREADABLE`, follow the [setup guide](references/oauth-setup.md#profile-discovery-outcomes). For OAuth, recommend `--sdk-oauth`.
 
 ## 12. More (see `--help`)
 `domain status|list|inspect|table <t> --counts` and `--with-domain` on reads (domain separation); `scope list|inspect|inventory`; `attachment list <table> <sys_id>`; `data export`; `seed plan|apply|cleanup` (tracked test data); `snu` (SN-Utils browser-session bridge).
@@ -77,7 +77,7 @@ For multi-table ServiceNow investigations, read only the matching playbook in `r
 - [diagnostics-and-logs](references/diagnostics-and-logs.md) — Script errors (`syslog`), slow requests (`syslog_transaction`), scheduled jobs (`sys_trigger`/`sysauto_script`), `sys_audit`/`sys_audit_delete`.
 - [ui-and-portal](references/ui-and-portal.md) — Classic form/list layouts, Service Portal (`sp_page`/`sp_widget`), Next Experience / Workspace routes (`sys_ux_*`).
 - [auth-and-identity](references/auth-and-identity.md) — Users, groups, role inheritance (`sys_user_role_contains`/`sys_user_has_role`), delegates, OAuth/SSO, 401 vs 403.
-- [oauth-setup](references/oauth-setup.md) — Unconfigured instance discovery, `now-sdk` alias import, OOB `--sdk-oauth` and custom OAuth localhost login.
+- [oauth-setup](references/oauth-setup.md) — Instance discovery, `now-sdk` alias import, `--sdk-oauth` login (default) and its errors, custom OAuth app, credential storage.
 - [data-and-attachments](references/data-and-attachments.md) — `attachment list/download/upload`, `data export`/`--import-ready`/`validate`/`import`, tracked `seed` fixtures.
 - [servicenow-docs-lookup](references/servicenow-docs-lookup.md) — Index-first lookup in a local `ServiceNowDocs` clone (`llms.txt` → `<pub>/index.md` → topic) without full-repo greps.
 

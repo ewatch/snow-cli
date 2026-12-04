@@ -16,9 +16,13 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 - `profile remove` reports `credentials_cleared` instead of silently ignoring a failed credential cleanup.
 - `CREDENTIALS_UNREADABLE` errors no longer advise switching storage mode when that cannot work. They now point out a `credentials.key` or `SNOW_CLI_ENCRYPTION_KEY` that suggests the vault belongs to another mode, and explain how to start a new vault when the key is lost.
 
+- **`auth login --sdk-oauth` no longer reports `verified` for a user who cannot use the REST API.** ServiceNow can issue a token to an account that still lacks a role for REST API access; the login reported success and the first real command failed with a bare 401 or 403. Authorization-code logins (with or without `--sdk-oauth`) now verify the new token with one identity request like other logins (`--no-verify` skips it, reporting `"status": "stored"`). If that request fails, the token stays stored and the error `detail` explains the likely missing role and how to re-check.
+- Failed authorization-code token exchanges now explain the next step in the error `detail`: paste a fresh code for `invalid_grant`, check the ServiceNow SDK client ID and application for `invalid_client`, and check the account's roles or status when ServiceNow refuses to issue a token. The `--sdk-oauth` prompt also says what to do when ServiceNow shows an error page instead of a code.
+
 ### Changed
 
 - CI now lints on Windows and round-trips a vault master key through the runner's real Windows Credential Manager.
+- The bundled `snow-cli` skill now recommends `--sdk-oauth` for OAuth logins, walks through its failure modes step by step, and covers credential storage for custom `SNOW_CLI_CONFIG` directories and `CREDENTIALS_UNREADABLE` recovery.
 
 ## [0.13.0] - 2026-12-02
 

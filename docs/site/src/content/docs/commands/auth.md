@@ -85,9 +85,11 @@ network hiccup does not discard a correct password and you can retry with
 same way.
 
 `--no-verify` skips the request and reports `"status": "stored"`.
-Authorization-code logins report `"status": "verified"` because the token
-exchange itself proves the credentials. Browser-session logins report
-`"status": "ready"`: the cookie is validated locally but not stored.
+Authorization-code logins verify the new token the same way: ServiceNow can
+issue a token to a user who still lacks a role for REST API access, and that
+only shows on the first request. A failed token exchange or verification
+explains the likely cause and the next step in the error `detail`. Browser-session
+logins report `"status": "ready"`: the cookie is validated locally but not stored.
 
 ### OAuth authorization-code login
 

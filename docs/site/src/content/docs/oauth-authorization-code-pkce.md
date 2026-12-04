@@ -193,6 +193,7 @@ snow-cli auth login --profile sdk --sdk-oauth
 3. You sign in and approve the request. ServiceNow shows an authorization code.
 4. You paste the code at the hidden `Authorization code:` prompt. The code is not echoed, logged, or accepted as a command-line argument.
 5. `snow-cli` exchanges the code at `/oauth_token.do` with the same `/sdk-oauth.do` redirect URI and the matching `code_verifier`. It sends no client secret, then stores the token set in the encrypted credential vault.
+6. It makes one identity request with the new token and reports `"status": "verified"` with `verified_user`. Pass `--no-verify` to skip this.
 
 Token refresh, `auth status --verify`, and `auth token` behave exactly as they do for the localhost flow.
 
@@ -243,6 +244,32 @@ If ServiceNow says the redirect URI is invalid, make sure these values match exa
 - the redirect URI configured in ServiceNow
 - the `snow-cli` profile redirect host, port, and path
 - the actual URI printed by `snow-cli auth login`
+
+### `--sdk-oauth` login fails
+
+The stderr error's `detail` names the likely cause. By step:
+
+- **ServiceNow shows an error page instead of a code.** The account may not
+  be allowed to use the app, or lacks a role the instance requires. Ask a
+  ServiceNow admin to check the account's roles and that the **ServiceNow SDK**
+  application is active.
+- **`OAuth2 token request failed: invalid_grant`.** The code expired, was
+  already used, or was pasted with extra text. Codes are single-use and expire
+  within minutes; run the login again and paste only the new code.
+- **`invalid_client` or `unauthorized_client`.** The instance does not know the
+  profile's client ID, or has no active **ServiceNow SDK** application. Compare
+  the client ID with the Application Registry, or use a custom OAuth
+  application as described above.
+- **`UNAUTHORIZED` from the token request (`server_error` or
+  `access_denied`).** ServiceNow refused to issue a token for this user,
+  usually because of a missing role or a locked or inactive account.
+- **The login prints `"verified": false` with status 401 or 403.** Sign-in
+  worked, but the user may not call the REST API, usually because of a missing
+  role. The token stays stored; once an admin has fixed the roles, run
+  `snow-cli auth status --profile sdk --verify`.
+
+To find a missing role, compare the user's roles with a colleague who can log
+in (`sys_user_has_role`).
 
 ### `--sdk-oauth` is rejected
 

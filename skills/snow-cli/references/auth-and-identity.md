@@ -2,7 +2,7 @@
 
 Use when answering: "Who am I authenticated as?", "Why does user X have (or lack) role R?", "Which groups/delegates cover user X?", or "Why is an OAuth/API client getting 401/403?"
 
-All inspection commands below are read-only and work with `snow-cli-ro` (do not run `auth login/logout` or `session login/switch` unless explicitly asked). For configuring OAuth 2.0 user login (OOB ServiceNow SDK `--sdk-oauth` paste-code flow or custom OAuth app with localhost callback), see `references/oauth-setup.md`.
+All inspection commands below are read-only and work with `snow-cli-ro` (do not run `auth login/logout` or `session login/switch` unless explicitly asked). For configuring OAuth 2.0 user login (recommended: the ServiceNow SDK `--sdk-oauth` paste-code flow; or a custom OAuth app with localhost callback) and for failed OAuth logins, see `references/oauth-setup.md`.
 
 ## 1. Key tables & CLI commands
 
@@ -89,4 +89,4 @@ snow-cli-ro table list sys_properties \
 - **Explicit roles (`snc_internal` / `snc_external`):** If the Explicit Roles plugin is active, users without `snc_internal` or `snc_external` may lose default access even when other roles look right.
 - **`web_service_access_only=true`:** Integration users with this flag can call REST/Table APIs (`snow-cli`) normally, but cannot log into the browser UI or create native `session login` cookie sessions.
 - **Elevated roles (`security_admin`, etc.):** Having `security_admin` in `sys_user_has_role` does **not** activate it for REST/Basic auth requests — elevated roles only take effect after explicit elevation in an interactive session (`session show` reports `available` vs `active` elevated roles).
-- **401 vs 403 in `snow-cli`:** `UNAUTHORIZED` (401) means invalid/expired credentials, locked/inactive user, or SSO/OAuth failure; `FORBIDDEN`/`ACL_DENIED` (403) means authentication succeeded but ACLs, Table API access, or IP access controls blocked the call.
+- **401 vs 403 in `snow-cli`:** `UNAUTHORIZED` (401) means invalid/expired credentials, locked/inactive user, or SSO/OAuth failure; `FORBIDDEN`/`ACL_DENIED` (403) means authentication succeeded but ACLs, Table API access, or IP access controls blocked the call. A 401 or 403 right after a successful OAuth sign-in usually means a missing role: compare the user's `sys_user_has_role` rows with a working colleague's.

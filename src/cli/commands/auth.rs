@@ -8,7 +8,7 @@ use tokio::time::{Duration, timeout};
 
 use crate::auth::Authenticator;
 use crate::auth::oauth2::{
-    OAuth2Auth, SDK_OAUTH_REDIRECT_URI, StoredOAuthToken, authorization_url,
+    OAuth2Auth, SDK_OAUTH_CLIENT_ID, SDK_OAUTH_REDIRECT_URI, StoredOAuthToken, authorization_url,
     exchange_authorization_code, oauth_redirect_host, oauth_redirect_path, oauth_redirect_port,
     oauth_scope, pkce_code_challenge_s256, sdk_oauth_scope, validate_oauth_redirect_host,
 };
@@ -98,9 +98,10 @@ pub async fn handle(
 /// Authorization-code profiles receive the code through `callback`; other auth
 /// methods reject [`AuthorizationCodeCallback::SdkManualCode`].
 ///
-/// Stored secrets (basic, API key, OAuth client credentials / password grant)
-/// are verified with one identity request unless `--no-verify` is given; see
-/// [`report_stored_login`].
+/// Stored secrets and authorization-code tokens are verified with one identity
+/// request unless `--no-verify` is given; see [`report_stored_login`]. Failed
+/// authorization-code logins carry a hint for the step that failed; see
+/// [`explain_code_exchange_failure`] and [`explain_oauth_verification_failure`].
 #[allow(clippy::too_many_arguments)]
 async fn handle_login(
     profile_name: &str,
@@ -205,6 +206,11 @@ async fn handle_login(
                     }
                 };
                 let secret = resolve_optional_secret(client_secret, client_secret_stdin)?;
+                let app = if manual_code.is_some() {
+                    CodeLoginApp::ServiceNowSdk
+                } else {
+                    CodeLoginApp::ProfileClient
+                };
 
                 let (oauth_token, redirect_uri) = match manual_code {
                     None => {
@@ -214,19 +220,18 @@ async fn handle_login(
                             secret.as_deref(),
                             no_browser,
                         )
-                        .await?
+                        .await
                     }
-                    Some(source) => {
-                        let token = run_oauth_sdk_manual_code_login(
-                            profile,
-                            secret.as_deref(),
-                            no_browser,
-                            || read_manual_authorization_code(source),
-                        )
-                        .await?;
-                        (token, SDK_OAUTH_REDIRECT_URI.to_string())
-                    }
-                };
+                    Some(source) => run_oauth_sdk_manual_code_login(
+                        profile,
+                        secret.as_deref(),
+                        no_browser,
+                        || read_manual_authorization_code(source),
+                    )
+                    .await
+                    .map(|token| (token, SDK_OAUTH_REDIRECT_URI.to_string())),
+                }
+                .map_err(|error| explain_code_exchange_failure(error, profile_name, app))?;
                 credentials::store_credential(
                     profile_name,
                     "oauth_token",
@@ -242,9 +247,10 @@ async fn handle_login(
                     credentials::delete_credential(profile_name, "client_secret")?;
                 }
 
-                // The authorization-code exchange itself proves the login.
+                // The exchange proves the user signed in, not that the instance
+                // lets this user call the REST API: a missing role only shows up
+                // on the first request, so make that request now.
                 let result = serde_json::json!({
-                    "status": "verified",
                     "profile": profile_name,
                     "auth_method": profile.auth_method,
                     "oauth_grant_type": grant_type,
@@ -253,7 +259,9 @@ async fn handle_login(
                     "scope": oauth_token.scope.or_else(|| profile.oauth_scope.clone()),
                     "has_refresh_token": oauth_token.refresh_token.is_some(),
                 });
-                output::print_output(&result, output.format)?;
+                report_stored_login(profile_name, result, output)
+                    .await
+                    .map_err(|error| explain_oauth_verification_failure(error, profile_name))?;
             } else {
                 let secret = resolve_secret(
                     client_secret,
@@ -455,6 +463,10 @@ async fn run_oauth_sdk_manual_code_login(
     eprintln!("OAuth authorization URL:\n{auth_url}\n");
     eprintln!(
         "After you approve access, ServiceNow displays an authorization code. Paste it to continue."
+    );
+    eprintln!(
+        "If ServiceNow shows an error page instead of a code, your account may lack a role this \
+         instance requires. Press Ctrl+C and ask a ServiceNow admin to check your roles."
     );
     open_authorization_url(&auth_url, no_browser);
 
@@ -920,6 +932,116 @@ async fn verify_credentials(
         crate::client::build_client_with_timeout(profile_name, instance, timeout_secs)?;
     let user = client.current_user().await?;
     Ok((client, user))
+}
+
+/// The OAuth app an authorization-code login went through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodeLoginApp {
+    /// The ServiceNow SDK app (`--sdk-oauth`).
+    ServiceNowSdk,
+    /// The app named by the profile's `client_id`, with a loopback callback.
+    ProfileClient,
+}
+
+/// Add a next step to a rejected authorization-code token exchange.
+///
+/// The token endpoint only names an RFC 6749 error, which says little to
+/// someone who just approved access in the browser. The hint goes into the
+/// error `detail`; the code, status and message stay as ServiceNow reported
+/// them. Errors that are not API errors pass through unchanged.
+fn explain_code_exchange_failure(
+    error: anyhow::Error,
+    profile_name: &str,
+    app: CodeLoginApp,
+) -> anyhow::Error {
+    let mut api = match error.downcast::<crate::client::error::ApiError>() {
+        Ok(api) => api,
+        Err(error) => return error,
+    };
+    if let Some(hint) = code_exchange_hint(&api, profile_name, app) {
+        api.detail = Some(hint);
+    }
+    api.into()
+}
+
+fn code_exchange_hint(
+    api: &crate::client::error::ApiError,
+    profile_name: &str,
+    app: CodeLoginApp,
+) -> Option<String> {
+    let retry = match app {
+        CodeLoginApp::ServiceNowSdk => {
+            format!("snow-cli auth login --profile {profile_name} --sdk-oauth")
+        }
+        CodeLoginApp::ProfileClient => format!("snow-cli auth login --profile {profile_name}"),
+    };
+    let hint = match (api.oauth_error(), app) {
+        (Some("invalid_grant"), CodeLoginApp::ServiceNowSdk) => format!(
+            "ServiceNow rejected the authorization code. A code works once and expires after a \
+             few minutes. Run `{retry}` again and paste only the new code, right away."
+        ),
+        (Some("invalid_grant"), CodeLoginApp::ProfileClient) => format!(
+            "ServiceNow rejected the authorization code. Run `{retry}` again; if it keeps \
+             failing, check that the OAuth app's redirect URL matches the profile's redirect settings."
+        ),
+        (Some("invalid_client" | "unauthorized_client"), CodeLoginApp::ServiceNowSdk) => format!(
+            "This instance did not accept the client ID. The profile's client_id must be \
+             {SDK_OAUTH_CLIENT_ID}, and an admin must find an active \"ServiceNow SDK\" entry \
+             under System OAuth > Application Registry."
+        ),
+        (Some("invalid_client" | "unauthorized_client"), CodeLoginApp::ProfileClient) => {
+            "This instance did not accept the OAuth client. Check the profile's client_id, and \
+             the client secret for a confidential app, under System OAuth > Application Registry."
+                .to_string()
+        }
+        (Some("invalid_scope"), _) => {
+            "The OAuth app does not allow the requested scope. Change the profile's oauth_scope \
+             to one the app allows, or remove it."
+                .to_string()
+        }
+        (Some("access_denied" | "server_error"), _) | (None, _)
+            if matches!(api.status, 401 | 403) =>
+        {
+            "ServiceNow refused to issue a token for this user. Usually the account lacks a role \
+             this instance requires for OAuth or REST API access, or it is locked or inactive. \
+             Ask a ServiceNow admin to compare its roles with a colleague who can sign in."
+                .to_string()
+        }
+        _ => return None,
+    };
+    Some(hint)
+}
+
+/// Add a next step when the identity request after an authorization-code
+/// login fails.
+///
+/// At this point ServiceNow has issued a token, so a 401 or 403 almost always
+/// means the user may sign in but not use the REST API: a role is missing or
+/// an access policy blocks the app. The token stays stored, so the user only
+/// needs to re-check once an admin has fixed the account.
+fn explain_oauth_verification_failure(error: anyhow::Error, profile_name: &str) -> anyhow::Error {
+    let mut api = match error.downcast::<crate::client::error::ApiError>() {
+        Ok(api) => api,
+        Err(error) => return error,
+    };
+    let recheck = format!("snow-cli auth status --verify --profile {profile_name}");
+    let hint = match api.status {
+        401 => Some(format!(
+            "ServiceNow issued a token but rejected it on the REST API. The user probably lacks \
+             a role this instance requires for REST API access. The token is stored; once an \
+             admin has fixed the roles, run `{recheck}`."
+        )),
+        403 => Some(format!(
+            "Sign-in worked, but this user may not read its own user record over the REST API, \
+             so a role is probably missing. The token is stored; once an admin has fixed the \
+             roles, run `{recheck}`."
+        )),
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        api.detail = Some(hint);
+    }
+    api.into()
 }
 
 fn store_basic_login(
