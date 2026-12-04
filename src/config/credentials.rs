@@ -314,7 +314,8 @@ pub fn delete_credential(profile: &str, credential_type: &str) -> anyhow::Result
 /// In `keyring` mode for the default config directory, legacy per-profile
 /// keychain entries are also deleted even if
 /// the vault update fails, and any legacy deletion error (other than `NoEntry`, which
-/// maps to `Ok(())`) is propagated so logout never reports success while a fallback
+/// maps to `Ok(())`, and a host without platform keychain, see
+/// [`keychain::KeychainUnavailable`]) is propagated so logout never reports success while a fallback
 /// legacy secret remains readable.
 pub fn delete_credentials(profile: &str, credential_types: &[&str]) -> anyhow::Result<()> {
     if credential_types.is_empty() {
@@ -334,6 +335,16 @@ pub fn delete_credentials(profile: &str, credential_types: &[&str]) -> anyhow::R
         if uses_legacy_fallback(mode, &config_dir) {
             for key in &keys {
                 if let Err(error) = keychain::delete_password(SERVICE_NAME, key) {
+                    // No secure storage on this host: no legacy secret can be
+                    // read either, so there is nothing to keep from resurfacing.
+                    if keychain::is_unavailable(&error) {
+                        tracing::debug!(
+                            entry = %key,
+                            %error,
+                            "No platform keychain; skipping legacy credential cleanup"
+                        );
+                        continue;
+                    }
                     tracing::warn!(
                         entry = %key,
                         %error,

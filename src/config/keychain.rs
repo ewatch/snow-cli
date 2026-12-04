@@ -79,11 +79,32 @@ pub fn delete_password(service: &str, account: &str) -> anyhow::Result<()> {
         return save_test_store(&path, &store);
     }
 
-    let entry = keyring::Entry::new(service, account)?;
-    match entry.delete_credential() {
+    let result = keyring::Entry::new(service, account).and_then(|entry| entry.delete_credential());
+    match result {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(keyring::Error::PlatformFailure(source)) => {
+            Err(anyhow::Error::new(KeychainUnavailable)
+                .context(format!("Platform secure storage failure: {source}")))
+        }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Marker for a [`delete_password`] failure where the platform's secure
+/// storage itself could not be used (keyring `PlatformFailure`), such as a
+/// Linux host without a Secret Service provider.
+///
+/// Nothing stored there is readable either, so callers that only delete to
+/// keep a secret from staying readable may treat this as "nothing to delete".
+/// A locked store (`NoStorageAccess`) is deliberately not covered: it can
+/// unlock later and still hold the secret.
+#[derive(Debug, thiserror::Error)]
+#[error("platform secure storage is unavailable")]
+pub struct KeychainUnavailable;
+
+/// Whether `error` is a [`KeychainUnavailable`] failure from [`delete_password`].
+pub fn is_unavailable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<KeychainUnavailable>().is_some()
 }
 
 fn test_store_path() -> anyhow::Result<Option<PathBuf>> {
@@ -136,4 +157,20 @@ fn save_test_store(path: &Path, store: &TestStore) -> anyhow::Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("test-keychain.json");
     crate::config::encrypted_store::write_atomic(path, contents.as_bytes(), file_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_marker_survives_context_and_is_not_matched_otherwise() {
+        let unavailable = anyhow::Error::new(KeychainUnavailable)
+            .context("Platform secure storage failure: no Secret Service");
+        assert!(is_unavailable(&unavailable));
+        assert!(unavailable.to_string().contains("no Secret Service"));
+
+        let locked: anyhow::Error = keyring::Error::NoStorageAccess("locked".into()).into();
+        assert!(!is_unavailable(&locked));
+    }
 }
