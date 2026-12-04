@@ -249,10 +249,10 @@ If ServiceNow says the redirect URI is invalid, make sure these values match exa
 
 The stderr error's `detail` names the likely cause. By step:
 
-- **ServiceNow shows an error page instead of a code.** The account may not
-  be allowed to use the app, or lacks a role the instance requires. Ask a
-  ServiceNow admin to check the account's roles and that the **ServiceNow SDK**
-  application is active.
+- **ServiceNow shows an error page instead of a code.** The account lacks the
+  `sdk_support_admin` role. The code page (`/sdk-oauth.do`) has a read ACL that
+  requires it; admins pass because the ACL lets admin override it. No other
+  role includes it, so a ServiceNow admin must grant it to the user directly.
 - **`OAuth2 token request failed: invalid_grant`.** The code expired, was
   already used, or was pasted with extra text. Codes are single-use and expire
   within minutes; run the login again and paste only the new code.
@@ -268,11 +268,8 @@ The stderr error's `detail` names the likely cause. By step:
   role. The token stays stored; once an admin has fixed the roles, run
   `snow-cli auth status --profile sdk --verify`.
 
-For the ServiceNow SDK application, check `sdk_support_admin` first: users
-whose `--sdk-oauth` login failed lacked it. ServiceNow's SDK documentation lists
-`admin` for this login, so treat it as the likely cause rather than a certain
-one. Otherwise, compare the user's roles with a colleague who can log in
-(`sys_user_has_role`).
+For a refused or rejected token, compare the user's roles with a colleague
+who can log in (`sys_user_has_role`).
 
 ### `--sdk-oauth` is rejected
 
