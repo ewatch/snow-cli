@@ -7,10 +7,6 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 
 ## [Unreleased]
 
-### Fixed
-
-- **`cargo test` no longer touches the developer's real credentials.** The `profile edit`, `profile remove` and now-sdk import/export handlers now read and clear credentials in the config file they are given rather than the global `~/.servicenow`, so their unit tests stay in a temp directory. Previously `cargo test` could clear the logins of a real `dev` profile. Unit-test builds also refuse the OS keychain unless a test opts in with `SNOW_CLI_TEST_REAL_KEYCHAIN=1`. No change for users of the released binary.
-
 ## [0.14.0] - 2026-12-04
 
 ### Security
@@ -25,7 +21,7 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 - **`profile edit` no longer keeps credentials for a previous host.** Changing a profile's instance origin or auth method clears its stored credentials *before* saving the change, and the edit is refused if they cannot be cleared (for example, a vault file briefly locked on Windows). A host with no platform keychain at all (such as Linux without a Secret Service) cannot hold legacy entries, so it does not block the edit, logout, or removal. Previously the change was saved, cleanup failure was only logged, and the old secret was sent to the new instance.
 - `profile remove` reports `credentials_cleared` instead of silently ignoring a failed credential cleanup.
 - `CREDENTIALS_UNREADABLE` errors no longer advise switching storage mode when that cannot work. They now point out a `credentials.key` or `SNOW_CLI_ENCRYPTION_KEY` that suggests the vault belongs to another mode, and explain how to start a new vault when the key is lost.
-
+- **`cargo test` no longer touches the developer's real credentials.** The `profile edit`, `profile remove` and now-sdk import/export handlers now read and clear credentials in the config file they are given rather than the global `~/.servicenow`, so their unit tests stay in a temp directory. Previously `cargo test` could clear the logins of a real `dev` profile. Unit-test builds also refuse the OS keychain unless a test opts in with `SNOW_CLI_TEST_REAL_KEYCHAIN=1`. No change for users of the released binary.
 - **`auth login --sdk-oauth` no longer reports `verified` for a user who cannot use the REST API.** ServiceNow can issue a token to an account that still lacks a role for REST API access; the login reported success and the first real command failed with a bare 401 or 403. Authorization-code logins (with or without `--sdk-oauth`) now verify the new token with one identity request like other logins (`--no-verify` skips it, reporting `"status": "stored"`). If that request fails, the token stays stored and the error `detail` explains the likely missing role and how to re-check.
 - Failed authorization-code token exchanges now explain the next step in the error `detail`: paste a fresh code for `invalid_grant`, check the ServiceNow SDK client ID and application for `invalid_client`, and check the account's roles or status when ServiceNow refuses to issue a token. The `--sdk-oauth` prompt also explains an error page instead of a code: the code page `/sdk-oauth.do` requires the `sdk_support_admin` role, which no other role includes, so non-admin users need it granted directly.
 
