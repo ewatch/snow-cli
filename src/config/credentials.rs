@@ -31,6 +31,9 @@
 //! - `SNOW_CLI_OAUTH_TOKEN` — persisted OAuth2 authorization-code token JSON
 //! - `SNOW_SESSION_COOKIE` — browser session cookie
 
+use std::path::Path;
+
+use crate::config::encrypted_store::normalized_parent_dir;
 use crate::config::error::ConfigError;
 use crate::config::keychain;
 use crate::config::profile::AppConfig;
@@ -122,7 +125,7 @@ pub(crate) fn env_fallback(profile: &str, credential_type: &str) -> Option<Strin
 /// Whether a vault mode also reads and deletes the legacy per-profile keychain
 /// entries: only `keyring` mode, and only for the default config directory
 /// (see [`vault::owns_legacy_entries`]).
-fn uses_legacy_fallback(mode: CredentialStoreMode, config_dir: &std::path::Path) -> bool {
+fn uses_legacy_fallback(mode: CredentialStoreMode, config_dir: &Path) -> bool {
     mode == CredentialStoreMode::Keyring && vault::owns_legacy_entries(config_dir)
 }
 
@@ -134,12 +137,22 @@ fn is_unreadable_vault_error(error: &anyhow::Error) -> bool {
 
 /// Store a credential in the active credential store.
 pub fn store_credential(profile: &str, credential_type: &str, value: &str) -> anyhow::Result<()> {
+    store_credential_at(&AppConfig::config_path(), profile, credential_type, value)
+}
+
+/// [`store_credential`] for the config file at `config_path`.
+pub fn store_credential_at(
+    config_path: &Path,
+    profile: &str,
+    credential_type: &str,
+    value: &str,
+) -> anyhow::Result<()> {
     let key = format!("{profile}:{credential_type}");
-    let mode = vault::resolve_mode()?.mode;
+    let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
 
     if mode.uses_vault() {
-        let config_dir = AppConfig::config_dir();
-        match vault::set_entry(mode, &config_dir, &key, value) {
+        let config_dir = normalized_parent_dir(config_path);
+        match vault::set_entry(mode, config_dir, &key, value) {
             Ok(()) => {
                 tracing::debug!(
                     mode = mode.as_str(),
@@ -178,13 +191,22 @@ pub fn store_credential(profile: &str, credential_type: &str, value: &str) -> an
 /// legacy per-profile keychain entries (`keyring` mode, default config only)
 /// and environment variables.
 pub fn get_credential(profile: &str, credential_type: &str) -> anyhow::Result<Option<String>> {
+    get_credential_at(&AppConfig::config_path(), profile, credential_type)
+}
+
+/// [`get_credential`] for the config file at `config_path`.
+pub fn get_credential_at(
+    config_path: &Path,
+    profile: &str,
+    credential_type: &str,
+) -> anyhow::Result<Option<String>> {
     let key = format!("{profile}:{credential_type}");
-    let mode = vault::resolve_mode()?.mode;
+    let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
     let mut store_error: Option<anyhow::Error> = None;
 
     if mode.uses_vault() {
-        let config_dir = AppConfig::config_dir();
-        match vault::get_entry(mode, &config_dir, &key) {
+        let config_dir = normalized_parent_dir(config_path);
+        match vault::get_entry(mode, config_dir, &key) {
             Ok(VaultLookup::Found(secret)) => {
                 tracing::debug!(
                     mode = mode.as_str(),
@@ -214,7 +236,7 @@ pub fn get_credential(profile: &str, credential_type: &str) -> anyhow::Result<Op
             }
         }
 
-        if uses_legacy_fallback(mode, &config_dir) {
+        if uses_legacy_fallback(mode, config_dir) {
             match keychain::get_password(SERVICE_NAME, &key) {
                 Ok(Some(password)) => {
                     tracing::debug!(
@@ -272,15 +294,24 @@ pub fn snapshot_stored_credential(
     profile: &str,
     credential_type: &str,
 ) -> anyhow::Result<Option<String>> {
+    snapshot_stored_credential_at(&AppConfig::config_path(), profile, credential_type)
+}
+
+/// [`snapshot_stored_credential`] for the config file at `config_path`.
+pub fn snapshot_stored_credential_at(
+    config_path: &Path,
+    profile: &str,
+    credential_type: &str,
+) -> anyhow::Result<Option<String>> {
     let key = format!("{profile}:{credential_type}");
-    let mode = vault::resolve_mode()?.mode;
+    let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
 
     if mode.uses_vault() {
-        let config_dir = AppConfig::config_dir();
-        match vault::get_entry(mode, &config_dir, &key)? {
+        let config_dir = normalized_parent_dir(config_path);
+        match vault::get_entry(mode, config_dir, &key)? {
             VaultLookup::Found(secret) => Ok(Some(secret)),
             VaultLookup::Missing => {
-                if uses_legacy_fallback(mode, &config_dir) {
+                if uses_legacy_fallback(mode, config_dir) {
                     keychain::get_password(SERVICE_NAME, &key)
                 } else {
                     Ok(None)
@@ -298,9 +329,19 @@ pub fn restore_stored_credential(
     credential_type: &str,
     value: Option<&str>,
 ) -> anyhow::Result<()> {
+    restore_stored_credential_at(&AppConfig::config_path(), profile, credential_type, value)
+}
+
+/// [`restore_stored_credential`] for the config file at `config_path`.
+pub fn restore_stored_credential_at(
+    config_path: &Path,
+    profile: &str,
+    credential_type: &str,
+    value: Option<&str>,
+) -> anyhow::Result<()> {
     match value {
-        Some(secret) => store_credential(profile, credential_type, secret),
-        None => delete_credential(profile, credential_type),
+        Some(secret) => store_credential_at(config_path, profile, credential_type, secret),
+        None => delete_credentials_at(config_path, profile, &[credential_type]),
     }
 }
 
@@ -318,6 +359,15 @@ pub fn delete_credential(profile: &str, credential_type: &str) -> anyhow::Result
 /// [`keychain::KeychainUnavailable`]) is propagated so logout never reports success while a fallback
 /// legacy secret remains readable.
 pub fn delete_credentials(profile: &str, credential_types: &[&str]) -> anyhow::Result<()> {
+    delete_credentials_at(&AppConfig::config_path(), profile, credential_types)
+}
+
+/// [`delete_credentials`] for the config file at `config_path`.
+pub fn delete_credentials_at(
+    config_path: &Path,
+    profile: &str,
+    credential_types: &[&str],
+) -> anyhow::Result<()> {
     if credential_types.is_empty() {
         return Ok(());
     }
@@ -325,14 +375,14 @@ pub fn delete_credentials(profile: &str, credential_types: &[&str]) -> anyhow::R
         .iter()
         .map(|cred_type| format!("{profile}:{cred_type}"))
         .collect();
-    let mode = vault::resolve_mode()?.mode;
+    let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
 
     if mode.uses_vault() {
-        let config_dir = AppConfig::config_dir();
-        let vault_result = vault::delete_entries(mode, &config_dir, &keys);
+        let config_dir = normalized_parent_dir(config_path);
+        let vault_result = vault::delete_entries(mode, config_dir, &keys);
         let mut legacy_error: Option<anyhow::Error> = None;
 
-        if uses_legacy_fallback(mode, &config_dir) {
+        if uses_legacy_fallback(mode, config_dir) {
             for key in &keys {
                 if let Err(error) = keychain::delete_password(SERVICE_NAME, key) {
                     // No secure storage on this host: no legacy secret can be
@@ -380,7 +430,12 @@ pub fn delete_credentials(profile: &str, credential_types: &[&str]) -> anyhow::R
 
 /// Delete all known credential types for `profile` (used by `profile remove`).
 pub fn delete_profile_credentials(profile: &str) -> anyhow::Result<()> {
-    delete_credentials(profile, ALL_CREDENTIAL_TYPES)
+    delete_profile_credentials_at(&AppConfig::config_path(), profile)
+}
+
+/// [`delete_profile_credentials`] for the config file at `config_path`.
+pub fn delete_profile_credentials_at(config_path: &Path, profile: &str) -> anyhow::Result<()> {
+    delete_credentials_at(config_path, profile, ALL_CREDENTIAL_TYPES)
 }
 
 /// Check if a credential exists (in the active store or environment), propagating

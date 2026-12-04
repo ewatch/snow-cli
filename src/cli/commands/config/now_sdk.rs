@@ -85,7 +85,7 @@ pub(super) async fn handle_import_now_sdk(
 
     let config_existed = config_path.exists();
     let mut config = AppConfig::load_from(config_path)?;
-    let snapshots = snapshot_profiles_for_import(&config, &imports)?;
+    let snapshots = snapshot_profiles_for_import(config_path, &config, &imports)?;
     let original_default = config.default_profile.clone();
 
     let apply_result = (|| -> anyhow::Result<ImportNowSdkResult> {
@@ -108,7 +108,8 @@ pub(super) async fn handle_import_now_sdk(
                     sso_login_url: None,
                 },
             );
-            credentials::store_credential(
+            credentials::store_credential_at(
+                config_path,
                 &imported.alias,
                 "password",
                 imported.password.expose_secret(),
@@ -186,7 +187,7 @@ pub(super) async fn handle_export_now_sdk(
             profile_name,
         )
     })?;
-    let password = credentials::get_credential(&profile_name, "password")?.ok_or_else(|| {
+    let password = credentials::get_credential_at(config_path, &profile_name, "password")?.ok_or_else(|| {
         anyhow::anyhow!(
             "No password stored for profile '{}'. Run `snow-cli auth login --profile {}` first.",
             profile_name,
@@ -261,6 +262,7 @@ pub(super) fn imported_default_alias(
 }
 
 pub(super) fn snapshot_profiles_for_import(
+    config_path: &Path,
     config: &AppConfig,
     imports: &[now_sdk::BasicProfile],
 ) -> anyhow::Result<Vec<(String, ProfileCredentialSnapshot)>> {
@@ -270,7 +272,11 @@ pub(super) fn snapshot_profiles_for_import(
             imported.alias.clone(),
             ProfileCredentialSnapshot {
                 config: config.profiles.get(&imported.alias).cloned(),
-                password: credentials::snapshot_stored_credential(&imported.alias, "password")?,
+                password: credentials::snapshot_stored_credential_at(
+                    config_path,
+                    &imported.alias,
+                    "password",
+                )?,
             },
         ));
     }
@@ -295,7 +301,8 @@ pub(super) fn restore_profiles_after_failed_import(
                 config.profiles.shift_remove(profile_name);
             }
         }
-        credentials::restore_stored_credential(
+        credentials::restore_stored_credential_at(
+            config_path,
             profile_name,
             "password",
             snapshot.password.as_deref(),
