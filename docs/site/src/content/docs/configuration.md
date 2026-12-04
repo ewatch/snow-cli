@@ -41,11 +41,16 @@ snow-cli profile storage migrate
 snow-cli profile storage set file
 ```
 
-If you used a release before 0.12.0, run `profile storage migrate` **before**
-switching to `file` or `env`. Switching moves only the vault and its key; legacy
-per-profile keychain entries are read only in `keyring` mode, so logins that
-were never copied into the vault stop working until you migrate them. Add
-`--delete-legacy` to `migrate` once everything works.
+Releases before 0.12.0 stored each secret as its own keychain entry. Only
+`keyring` and `legacy-keychain` modes read those entries, so switching to `file`
+or `env` copies them into the vault first; the switch reports them under
+`carried_from_legacy`. Entries the vault already has are kept as they are.
+
+With a custom `SNOW_CLI_CONFIG`, the switch does not copy them, because those
+entries are shared with the default `~/.servicenow` config by name. Run
+`profile storage migrate` there first if that config's logins still live in
+legacy entries. Once everything works, `profile storage migrate --delete-legacy`
+removes copied entries.
 
 ### When credentials are unreadable
 

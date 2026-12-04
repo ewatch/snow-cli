@@ -714,11 +714,44 @@ pub struct SwitchModeReport {
     pub key_migrated: bool,
     pub old_key_removed: bool,
     pub exported_to_legacy: Vec<String>,
+    /// Legacy per-profile keychain entries copied into the vault because the
+    /// target mode no longer reads them.
+    pub carried_from_legacy: Vec<String>,
     pub vault_path: String,
+}
+
+/// Whether legacy per-profile keychain entries (`<profile>:<type>`, not
+/// scoped by directory) can be attributed to the config in `config_dir`.
+///
+/// Only the default `~/.servicenow` directory qualifies: a custom
+/// `SNOW_CLI_CONFIG` shares those names with the default config, so copying
+/// them could pull another config's secrets into its vault.
+fn owns_legacy_entries(config_dir: &Path) -> bool {
+    vault_key_account_for(config_dir) == VAULT_KEY_ACCOUNT
+}
+
+/// Read the legacy per-profile keychain entries of every configured profile.
+fn read_legacy_entries(config: &AppConfig) -> anyhow::Result<Vec<(String, Secret<String>)>> {
+    let mut entries = Vec::new();
+    for profile_name in config.profiles.keys() {
+        for cred_type in ALL_CREDENTIAL_TYPES {
+            let entry_key = format!("{profile_name}:{cred_type}");
+            if let Some(secret) = keychain::get_password(SERVICE_NAME, &entry_key)? {
+                entries.push((entry_key, Secret::new(secret)));
+            }
+        }
+    }
+    Ok(entries)
 }
 
 /// Switch `credential_store` in `config.toml` and migrate/re-wrap the vault key
 /// (or export entries back to legacy keychain) so existing logins keep working.
+///
+/// Legacy per-profile keychain entries are read only in `keyring` and
+/// `legacy-keychain` modes. Switching from those to `file` or `env` copies the
+/// configured profiles' legacy entries into the vault (default config
+/// directory only, see [`owns_legacy_entries`]), keeping entries the vault
+/// already has. The legacy entries themselves are left in place.
 pub fn switch_mode(
     config_path: &Path,
     target: CredentialStoreMode,
@@ -741,6 +774,29 @@ pub fn switch_mode(
     let previous = resolved.mode;
     let config_dir = config_dir_for(config_path);
     let vault_path = vault_path_for(&config_dir);
+
+    // Read legacy entries before taking the vault lock so an OS keychain
+    // prompt never blocks other processes on the lock.
+    let carry_legacy = previous != target
+        && matches!(
+            previous,
+            CredentialStoreMode::Keyring | CredentialStoreMode::LegacyKeychain
+        )
+        && matches!(target, CredentialStoreMode::File | CredentialStoreMode::Env)
+        && owns_legacy_entries(&config_dir);
+    let legacy_entries = if carry_legacy {
+        read_legacy_entries(&AppConfig::load_from(config_path)?).map_err(|error| {
+            ConfigError::new(
+                "CONFIG_INVALID",
+                format!(
+                    "Could not read legacy keychain credentials to carry them into the vault, so credential_store was not changed: {error}"
+                ),
+            )
+        })?
+    } else {
+        Vec::new()
+    };
+
     let _lock = acquire_vault_lock(&config_dir)?;
 
     if previous == target {
@@ -757,6 +813,7 @@ pub fn switch_mode(
             key_migrated: false,
             old_key_removed: false,
             exported_to_legacy: Vec::new(),
+            carried_from_legacy: Vec::new(),
             vault_path: vault_path.display().to_string(),
         });
     }
@@ -787,6 +844,9 @@ pub fn switch_mode(
     let mut old_key_removed = false;
     let mut exported_to_legacy = Vec::new();
     let mut remove_vault_after_save = false;
+    // The key and current contents of the vault in the target mode, used to
+    // carry legacy entries into it.
+    let mut target_vault: Option<(FileKey, VaultPayload)> = None;
 
     match target {
         CredentialStoreMode::Keyring | CredentialStoreMode::File => {
@@ -797,11 +857,13 @@ pub fn switch_mode(
                 (Some(key), _, _) => {
                     persist_key(target, &config_dir, &key)?;
                     key_migrated = true;
+                    target_vault = Some((key, decrypted_payload.clone().unwrap_or_default()));
                 }
                 // Coming from `legacy-keychain` with an existing vault on disk:
                 // only succeed if the target already has a matching key that decrypts it.
                 (None, Some(existing), Some(bytes)) => {
-                    decrypt_payload(&existing, bytes, &vault_path)?;
+                    let payload = decrypt_payload(&existing, bytes, &vault_path)?;
+                    target_vault = Some((existing, payload));
                 }
                 (None, None, Some(_)) => {
                     return Err(unreadable_error(
@@ -809,11 +871,14 @@ pub fn switch_mode(
                         &missing_key_detail(target, &config_dir),
                     ));
                 }
-                (None, Some(_), None) => {}
+                (None, Some(existing), None) => {
+                    target_vault = Some((existing, VaultPayload::default()));
+                }
                 (None, None, None) => {
                     let fresh = FileKey::generate()?;
                     persist_key(target, &config_dir, &fresh)?;
                     key_migrated = true;
+                    target_vault = Some((fresh, VaultPayload::default()));
                 }
             }
         }
@@ -827,19 +892,19 @@ pub fn switch_mode(
                         ),
                     )
                 })?;
-            match (&decrypted_payload, &vault_bytes) {
+            let payload = match (&decrypted_payload, &vault_bytes) {
                 (Some(payload), _) => {
                     save_payload(&env_key, payload, &vault_path)?;
                     vault_rekeyed = true;
                     key_migrated = true;
+                    payload.clone()
                 }
-                (None, Some(bytes)) => {
-                    // Switching from `legacy-keychain` to `env` with an existing vault:
-                    // verify the env key decrypts it before changing config.
-                    decrypt_payload(&env_key, bytes, &vault_path)?;
-                }
-                (None, None) => {}
-            }
+                // Switching from `legacy-keychain` to `env` with an existing vault:
+                // verify the env key decrypts it before changing config.
+                (None, Some(bytes)) => decrypt_payload(&env_key, bytes, &vault_path)?,
+                (None, None) => VaultPayload::default(),
+            };
+            target_vault = Some((env_key, payload));
         }
         CredentialStoreMode::LegacyKeychain => {
             // Export all vault entries back to legacy per-profile keychain items
@@ -856,13 +921,38 @@ pub fn switch_mode(
         }
     }
 
-    // Persist config.toml; if that fails after re-encrypting the vault under a
-    // new env key, restore the original encrypted bytes so config and vault agree.
+    // Carry legacy entries the vault does not have yet; existing vault entries
+    // are newer than legacy ones, which keyring mode only used as a fallback.
+    let mut carried_from_legacy = Vec::new();
+    if !legacy_entries.is_empty()
+        && let Some((key, mut payload)) = target_vault
+    {
+        for (entry_key, secret) in legacy_entries {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                payload.entries.entry(entry_key.clone())
+            {
+                slot.insert(secret);
+                carried_from_legacy.push(entry_key);
+            }
+        }
+        if !carried_from_legacy.is_empty() {
+            save_payload(&key, &payload, &vault_path)?;
+        }
+    }
+    let vault_rewritten = vault_rekeyed || !carried_from_legacy.is_empty();
+
+    // Persist config.toml; if that fails after rewriting the vault, restore
+    // the original vault (or remove the new one) so config and vault agree.
     let mut config = AppConfig::load_from(config_path)?;
     config.credential_store = Some(target.as_str().to_string());
     if let Err(save_err) = config.save_to(config_path) {
-        if vault_rekeyed && let Some(original) = vault_bytes.as_deref() {
-            let _ = encrypted_store::write_atomic(&vault_path, original, VAULT_FILE_NAME);
+        if vault_rewritten {
+            let _ = match vault_bytes.as_deref() {
+                Some(original) => {
+                    encrypted_store::write_atomic(&vault_path, original, VAULT_FILE_NAME)
+                }
+                None => std::fs::remove_file(&vault_path).map_err(Into::into),
+            };
         }
         return Err(save_err);
     }
@@ -906,6 +996,7 @@ pub fn switch_mode(
         key_migrated,
         old_key_removed,
         exported_to_legacy,
+        carried_from_legacy,
         vault_path: vault_path.display().to_string(),
     })
 }
@@ -941,15 +1032,7 @@ pub fn migrate_legacy_keychain(
 
     // Read legacy keychain items BEFORE acquiring the exclusive vault lock so
     // interactive OS keychain prompts never block other processes on the file lock.
-    let mut legacy_entries = Vec::new();
-    for profile_name in config.profiles.keys() {
-        for cred_type in ALL_CREDENTIAL_TYPES {
-            let entry_key = format!("{profile_name}:{cred_type}");
-            if let Some(secret) = keychain::get_password(SERVICE_NAME, &entry_key)? {
-                legacy_entries.push((entry_key, Secret::new(secret)));
-            }
-        }
-    }
+    let legacy_entries = read_legacy_entries(&config)?;
 
     let _lock = acquire_vault_lock(&config_dir)?;
     let (file_key, mut payload, vault_path) = load_or_create_for_write(resolved.mode, &config_dir)?;
