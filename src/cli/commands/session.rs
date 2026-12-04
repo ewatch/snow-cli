@@ -160,7 +160,9 @@ fn read_secret_stdin(label: &str) -> anyhow::Result<Secret> {
         64 * 1024,
         "session credential",
     )?;
-    let value = value.trim_end_matches(['\r', '\n']).to_string();
+    let value = crate::cli::io::strip_byte_order_marks(&value)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
     anyhow::ensure!(
         !value.is_empty() && !value.contains(['\r', '\n']),
         ValidationError::new(format!("Expected one nonempty line for the {label}"))

@@ -7,6 +7,16 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows: stored credentials became unreadable after the first login (0.12.0–0.13.0).** In the default `keyring` mode, the vault master key was written to Windows Credential Manager as UTF-16 text but read back as UTF-8, so every command after the one that created the key failed with `CREDENTIALS_UNREADABLE: Stored master key in OS keychain ... is invalid`. The key is now decoded in either form, so existing vaults and their stored credentials work again without logging in anew. If you moved `credentials.enc` aside as a workaround, you can move it back (and remove `credential_store = "file"` from `config.toml` if you switched modes). The now-sdk credential key, which now-sdk 4.14.2+ stores the same way, is decoded the same way.
+- Secrets piped to `auth login` (`--password-stdin`, `--token-stdin`, `--client-secret-stdin`, `--session-cookie-stdin`, `--code-stdin`) and `session attach --cookie-stdin` no longer keep a leading byte-order mark, which Windows PowerShell 5.1 adds when `$OutputEncoding` emits one. `auth login` now also rejects stdin secrets larger than 64 KiB instead of storing them.
+- `CREDENTIALS_UNREADABLE` errors no longer advise switching storage mode when that cannot work. They now point out a `credentials.key` or `SNOW_CLI_ENCRYPTION_KEY` that suggests the vault belongs to another mode, and explain how to start a new vault when the key is lost.
+
+### Changed
+
+- CI now lints on Windows and round-trips a vault master key through the runner's real Windows Credential Manager.
+
 ## [0.13.0] - 2026-12-02
 
 - Added `api poll` to wait for a JSON response field with a deadline, progress reporting, and a ServiceNow CI/CD preset.

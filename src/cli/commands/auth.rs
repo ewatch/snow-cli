@@ -1021,10 +1021,20 @@ fn resolve_optional_secret(
     }
 }
 
+/// Largest secret accepted on stdin. Passwords, tokens, client secrets,
+/// authorization codes and session cookies are far smaller; the bound keeps a
+/// mistaken pipe from producing a vault larger than its read limit.
+const MAX_STDIN_SECRET_BYTES: u64 = 64 * 1024;
+
 fn read_secret_from_stdin(label: &str) -> anyhow::Result<String> {
-    let mut buf = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut buf)?;
-    let value = buf.trim_end_matches(['\r', '\n']).to_string();
+    let buf = crate::cli::io::read_to_string_limited(
+        std::io::stdin().lock(),
+        MAX_STDIN_SECRET_BYTES,
+        &format!("The {label} on stdin"),
+    )?;
+    let value = crate::cli::io::strip_byte_order_marks(&buf)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
     if value.is_empty() {
         anyhow::bail!("Empty {} provided on stdin. Aborting.", label);
     }

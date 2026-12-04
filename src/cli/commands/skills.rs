@@ -551,6 +551,7 @@ fn remove_symlink_entry(path: &Path) -> std::io::Result<()> {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err),
         },
+        #[cfg(not(windows))]
         Err(err) => Err(err),
     }
 }

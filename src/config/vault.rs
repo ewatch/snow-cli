@@ -420,6 +420,10 @@ fn load_existing_key(
 }
 
 /// Persist a master key into the destination backing store for `mode`.
+///
+/// The keychain copy is base64 text written with `set_password`; reads go
+/// through [`FileKey::from_stored_bytes`], which also accepts the UTF-16LE
+/// form Windows Credential Manager returns for it.
 fn persist_key(mode: CredentialStoreMode, config_dir: &Path, key: &FileKey) -> anyhow::Result<()> {
     match mode {
         CredentialStoreMode::Keyring => {
@@ -464,19 +468,46 @@ fn unreadable_error(path: &Path, detail: &str) -> anyhow::Error {
     .into()
 }
 
-fn missing_key_detail(mode: CredentialStoreMode) -> &'static str {
-    match mode {
+/// Last-resort recovery when no key can be found. Storage-mode switches need
+/// the current key, so they cannot get a user out of this state.
+const MOVE_VAULT_ASIDE_HINT: &str =
+    "If the key is lost, rename credentials.enc and run `auth login` for a new vault";
+
+/// Explain why the key for `mode` is unavailable, pointing at another key
+/// source present next to the vault (without probing the keychain).
+///
+/// Kept short: user-facing errors are cut at
+/// [`crate::error::MAX_DIAGNOSTIC_CHARS`] together with the vault path.
+fn missing_key_detail(mode: CredentialStoreMode, config_dir: &Path) -> String {
+    let reason = match mode {
         CredentialStoreMode::Keyring => {
-            "exist but their master key is unavailable in the OS keychain (missing or locked). Unlock the keychain or check `snow-cli profile storage status`"
+            "exist, but their master key is missing or locked in the OS keychain"
         }
-        CredentialStoreMode::File => {
-            "exist but the key file credentials.key is missing. Restore credentials.key or switch storage mode"
+        CredentialStoreMode::File => "exist, but their key file credentials.key is missing",
+        CredentialStoreMode::Env => "exist, but SNOW_CLI_ENCRYPTION_KEY is not set",
+        CredentialStoreMode::LegacyKeychain => {
+            return "exist while legacy-keychain mode is selected".to_string();
         }
-        CredentialStoreMode::Env => {
-            "exist but SNOW_CLI_ENCRYPTION_KEY is not set. Export the base64 key and retry"
-        }
-        CredentialStoreMode::LegacyKeychain => "exist while legacy-keychain mode is selected",
+    };
+
+    let mut other_modes = Vec::new();
+    if mode != CredentialStoreMode::File && key_file_path_for(config_dir).exists() {
+        other_modes.push("credentials.key exists, so the vault may use credential_store \"file\"");
     }
+    if mode != CredentialStoreMode::Env
+        && std::env::var(ENCRYPTION_KEY_ENV).is_ok_and(|value| !value.trim().is_empty())
+    {
+        other_modes.push("SNOW_CLI_ENCRYPTION_KEY is set, so it may use \"env\"");
+    }
+    let other_modes = if other_modes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". {}; set the mode in config.toml or {STORE_MODE_ENV}",
+            other_modes.join("; ")
+        )
+    };
+    format!("{reason}{other_modes}. {MOVE_VAULT_ASIDE_HINT}")
 }
 
 fn decrypt_payload(key: &FileKey, raw: &[u8], path: &Path) -> anyhow::Result<VaultPayload> {
@@ -524,7 +555,7 @@ fn load_vault_for_read(
         return Ok(None);
     };
     let key = load_existing_key(mode, config_dir)?
-        .ok_or_else(|| unreadable_error(&path, missing_key_detail(mode)))?;
+        .ok_or_else(|| unreadable_error(&path, &missing_key_detail(mode, config_dir)))?;
     Ok(Some(decrypt_payload(&key, &raw, &path)?))
 }
 
@@ -542,7 +573,10 @@ fn load_or_create_for_write(
             let payload = decrypt_payload(&key, &bytes, &path)?;
             Ok((key, payload, path))
         }
-        (Some(_), None) => Err(unreadable_error(&path, missing_key_detail(mode))),
+        (Some(_), None) => Err(unreadable_error(
+            &path,
+            &missing_key_detail(mode, config_dir),
+        )),
         (None, Some(key)) => Ok((key, VaultPayload::default(), path)),
         (None, None) => {
             if mode == CredentialStoreMode::Env {
@@ -740,7 +774,10 @@ pub fn switch_mode(
     let decrypted_payload = match (&vault_bytes, &prev_key) {
         (Some(bytes), Some(key)) => Some(decrypt_payload(key, bytes, &vault_path)?),
         (Some(_), None) if previous.uses_vault() => {
-            return Err(unreadable_error(&vault_path, missing_key_detail(previous)));
+            return Err(unreadable_error(
+                &vault_path,
+                &missing_key_detail(previous, &config_dir),
+            ));
         }
         _ => None,
     };
@@ -767,7 +804,10 @@ pub fn switch_mode(
                     decrypt_payload(&existing, bytes, &vault_path)?;
                 }
                 (None, None, Some(_)) => {
-                    return Err(unreadable_error(&vault_path, missing_key_detail(target)));
+                    return Err(unreadable_error(
+                        &vault_path,
+                        &missing_key_detail(target, &config_dir),
+                    ));
                 }
                 (None, Some(_), None) => {}
                 (None, None, None) => {
@@ -1168,6 +1208,76 @@ mod tests {
                 VaultLookup::Found(value) => assert_eq!(value, format!("secret-{idx}")),
                 VaultLookup::Missing => panic!("missing entry for p{idx}"),
             }
+        }
+    }
+
+    #[test]
+    fn missing_key_detail_names_other_key_sources_within_the_message_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let detail = missing_key_detail(CredentialStoreMode::Keyring, dir.path());
+        assert!(!detail.contains("credentials.key exists"), "{detail}");
+        assert!(detail.contains("rename credentials.enc"), "{detail}");
+
+        std::fs::write(key_file_path_for(dir.path()), "key").unwrap();
+        let detail = missing_key_detail(CredentialStoreMode::Keyring, dir.path());
+        assert!(detail.contains("credential_store \"file\""), "{detail}");
+        // File mode itself does not point at its own key file.
+        let file_detail = missing_key_detail(CredentialStoreMode::File, dir.path());
+        assert!(!file_detail.contains("may use"), "{file_detail}");
+
+        // Worst case: both other sources named, with a typical Windows vault
+        // path, must survive the error renderer's length bound intact.
+        let worst = format!(
+            "{} SNOW_CLI_ENCRYPTION_KEY is set, so it may use \"env\";",
+            unreadable_error(
+                Path::new(r"C:\Users\firstname.lastname\.servicenow\credentials.enc"),
+                &detail,
+            )
+        );
+        assert!(
+            worst.chars().count() <= crate::error::MAX_DIAGNOSTIC_CHARS,
+            "{} chars: {worst}",
+            worst.chars().count()
+        );
+    }
+
+    /// Opt-in: writes one directory-scoped master key to the real OS keychain
+    /// and deletes it again. CI sets this on the Windows runner.
+    const REAL_KEYCHAIN_TEST_ENV: &str = "SNOW_CLI_TEST_REAL_KEYCHAIN";
+
+    #[test]
+    fn keyring_mode_master_key_survives_a_new_process_in_the_real_keychain() {
+        if std::env::var(REAL_KEYCHAIN_TEST_ENV).as_deref() != Ok("1") {
+            return;
+        }
+        assert!(
+            std::env::var("SNOW_CLI_TEST_KEYCHAIN_STORE").is_err(),
+            "the real keychain test must not run against the plaintext test store"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let account = vault_key_account_for(dir.path());
+        clear_key_cache();
+
+        let outcome = std::panic::catch_unwind(|| {
+            set_entry(
+                CredentialStoreMode::Keyring,
+                dir.path(),
+                "dev:password",
+                "round-trip",
+            )
+            .unwrap();
+            // A new process has no cached key and must decode the stored one.
+            clear_key_cache();
+            match get_entry(CredentialStoreMode::Keyring, dir.path(), "dev:password").unwrap() {
+                VaultLookup::Found(value) => assert_eq!(value, "round-trip"),
+                VaultLookup::Missing => panic!("expected stored password"),
+            }
+        });
+
+        clear_key_cache();
+        keychain::delete_password(SERVICE_NAME, &account).unwrap();
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
         }
     }
 

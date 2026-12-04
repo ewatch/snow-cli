@@ -49,6 +49,38 @@ jobs:
         # with no network or credentials and fails on argument-parser errors.
         run: cargo build --bins && python3 scripts/check-skill-examples.py
 
+  windows-credentials:
+    # Windows Credential Manager stores keychain text as UTF-16LE, unlike
+    # macOS and Linux, and the plaintext test keychain cannot show that. This
+    # job lints for Windows and round-trips a vault master key through the
+    # runner's real Credential Manager (SNOW_CLI_TEST_REAL_KEYCHAIN).
+    # Scoped to the suites that pass on Windows today.
+    name: Windows credential storage
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run library, CLI, credential, auth, session, and now-sdk tests
+        env:
+          SNOW_CLI_TEST_REAL_KEYCHAIN: "1"
+        run: >-
+          cargo test --lib
+          --test test_cli --test test_error_contract
+          --test test_credential_storage --test test_auth
+          --test test_session --test test_now_sdk_store
+
   docs:
     # Runs on every PR (not path-filtered) so it can be a required check and
     # docs-site dependency bumps are built before they merge.

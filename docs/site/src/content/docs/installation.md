@@ -176,4 +176,7 @@ cargo clippy --all-targets -- -D warnings
 ~/.servicenow/config.toml
 ```
 
-Secrets are stored in the operating system keychain where possible, not in plaintext config files.
+Secrets are not stored in the config file. They are kept in an encrypted
+vault (`~/.servicenow/credentials.enc`) whose key is held in the operating
+system keychain by default. See [Configuration and authentication](/configuration/)
+for the storage modes.

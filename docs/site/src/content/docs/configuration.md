@@ -37,9 +37,30 @@ Manage storage modes and migrate legacy keychain entries with:
 
 ```bash
 snow-cli profile storage status
+snow-cli profile storage migrate
 snow-cli profile storage set file
-snow-cli profile storage migrate --delete-legacy
 ```
+
+If you used a release before 0.12.0, run `profile storage migrate` **before**
+switching to `file` or `env`. Switching moves only the vault and its key; legacy
+per-profile keychain entries are read only in `keyring` mode, so logins that
+were never copied into the vault stop working until you migrate them. Add
+`--delete-legacy` to `migrate` once everything works.
+
+### When credentials are unreadable
+
+`CREDENTIALS_UNREADABLE` means `credentials.enc` exists but snow-cli cannot
+decrypt it with the key for the active mode. snow-cli never overwrites it.
+
+- Run `snow-cli profile storage status` to see the active mode, where it came
+  from (`env`, `config`, or `default`), and which key sources exist.
+- A `SNOW_CLI_CREDENTIAL_STORE` set in one shell but not another selects a
+  different key. Use the same mode everywhere, preferably via
+  `credential_store` in `config.toml`.
+- If the key is lost, rename `credentials.enc` to keep it and run
+  `snow-cli auth login` for each profile to start a new vault.
+- On Windows, snow-cli 0.12.0 and 0.13.0 could not read back the master key
+  they stored. Upgrade; the stored key and vault then work again.
 
 ## Profiles
 
