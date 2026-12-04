@@ -741,7 +741,8 @@ async fn test_auth_login_sdk_oauth_refused_token_points_to_missing_roles() {
 
     assert_eq!(error["code"], "UNAUTHORIZED");
     let detail = error["detail"].as_str().unwrap();
-    assert!(detail.contains("lacks a role"), "{detail}");
+    assert!(detail.contains("lacks a"), "{detail}");
+    assert!(detail.contains("`sdk_support_admin`"), "{detail}");
 }
 
 #[tokio::test]
@@ -789,6 +790,7 @@ async fn test_auth_login_sdk_oauth_without_rest_access_keeps_token_and_explains_
     assert_eq!(error["status"], 403);
     let detail = error["detail"].as_str().unwrap();
     assert!(detail.contains("role is probably missing"), "{detail}");
+    assert!(detail.contains("`sdk_support_admin`"), "{detail}");
     assert!(
         detail.contains("auth status --verify --profile sdk"),
         "{detail}"

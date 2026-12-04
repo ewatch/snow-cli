@@ -261,7 +261,9 @@ async fn handle_login(
                 });
                 report_stored_login(profile_name, result, output)
                     .await
-                    .map_err(|error| explain_oauth_verification_failure(error, profile_name))?;
+                    .map_err(|error| {
+                        explain_oauth_verification_failure(error, profile_name, app)
+                    })?;
             } else {
                 let secret = resolve_secret(
                     client_secret,
@@ -466,7 +468,8 @@ async fn run_oauth_sdk_manual_code_login(
     );
     eprintln!(
         "If ServiceNow shows an error page instead of a code, your account may lack a role this \
-         instance requires. Press Ctrl+C and ask a ServiceNow admin to check your roles."
+         instance requires, likely `{SDK_OAUTH_LIKELY_MISSING_ROLE}`. Press Ctrl+C and ask a \
+         ServiceNow admin to check your roles."
     );
     open_authorization_url(&auth_url, no_browser);
 
@@ -1002,10 +1005,13 @@ fn code_exchange_hint(
         (Some("access_denied" | "server_error"), _) | (None, _)
             if matches!(api.status, 401 | 403) =>
         {
-            "ServiceNow refused to issue a token for this user. Usually the account lacks a role \
-             this instance requires for OAuth or REST API access, or it is locked or inactive. \
-             Ask a ServiceNow admin to compare its roles with a colleague who can sign in."
-                .to_string()
+            format!(
+                "ServiceNow refused to issue a token for this user. Usually the account lacks a \
+                 role this instance requires for OAuth or REST API access, or it is locked or \
+                 inactive. Ask a ServiceNow admin to compare its roles with a colleague who can \
+                 sign in.{}",
+                sdk_role_hint(app)
+            )
         }
         _ => return None,
     };
@@ -1019,22 +1025,27 @@ fn code_exchange_hint(
 /// means the user may sign in but not use the REST API: a role is missing or
 /// an access policy blocks the app. The token stays stored, so the user only
 /// needs to re-check once an admin has fixed the account.
-fn explain_oauth_verification_failure(error: anyhow::Error, profile_name: &str) -> anyhow::Error {
+fn explain_oauth_verification_failure(
+    error: anyhow::Error,
+    profile_name: &str,
+    app: CodeLoginApp,
+) -> anyhow::Error {
     let mut api = match error.downcast::<crate::client::error::ApiError>() {
         Ok(api) => api,
         Err(error) => return error,
     };
+    let role_hint = sdk_role_hint(app);
     let recheck = format!("snow-cli auth status --verify --profile {profile_name}");
     let hint = match api.status {
         401 => Some(format!(
             "ServiceNow issued a token but rejected it on the REST API. The user probably lacks \
-             a role this instance requires for REST API access. The token is stored; once an \
-             admin has fixed the roles, run `{recheck}`."
+             a role this instance requires for REST API access.{role_hint} The token is stored; \
+             once an admin has fixed the roles, run `{recheck}`."
         )),
         403 => Some(format!(
             "Sign-in worked, but this user may not read its own user record over the REST API, \
-             so a role is probably missing. The token is stored; once an admin has fixed the \
-             roles, run `{recheck}`."
+             so a role is probably missing.{role_hint} The token is stored; once an admin has \
+             fixed the roles, run `{recheck}`."
         )),
         _ => None,
     };
@@ -1042,6 +1053,26 @@ fn explain_oauth_verification_failure(error: anyhow::Error, profile_name: &str) 
         api.detail = Some(hint);
     }
     api.into()
+}
+
+/// Role most likely missing when a `--sdk-oauth` login is refused or its
+/// token is rejected.
+///
+/// Reported for a user whose `--sdk-oauth` login failed until it was granted;
+/// ServiceNow's SDK documentation does not name it (it lists `admin` for the
+/// SDK OAuth login), so hints present it as the first thing to check, not as
+/// a certainty.
+const SDK_OAUTH_LIKELY_MISSING_ROLE: &str = "sdk_support_admin";
+
+/// A sentence naming [`SDK_OAUTH_LIKELY_MISSING_ROLE`] for `--sdk-oauth`
+/// logins, or nothing for a profile's own OAuth app.
+fn sdk_role_hint(app: CodeLoginApp) -> String {
+    match app {
+        CodeLoginApp::ServiceNowSdk => {
+            format!(" For the ServiceNow SDK app, check `{SDK_OAUTH_LIKELY_MISSING_ROLE}` first.")
+        }
+        CodeLoginApp::ProfileClient => String::new(),
+    }
 }
 
 fn store_basic_login(

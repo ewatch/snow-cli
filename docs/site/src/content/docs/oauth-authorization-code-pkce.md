@@ -268,8 +268,11 @@ The stderr error's `detail` names the likely cause. By step:
   role. The token stays stored; once an admin has fixed the roles, run
   `snow-cli auth status --profile sdk --verify`.
 
-To find a missing role, compare the user's roles with a colleague who can log
-in (`sys_user_has_role`).
+For the ServiceNow SDK application, check `sdk_support_admin` first: users
+whose `--sdk-oauth` login failed lacked it. ServiceNow's SDK documentation lists
+`admin` for this login, so treat it as the likely cause rather than a certain
+one. Otherwise, compare the user's roles with a colleague who can log in
+(`sys_user_has_role`).
 
 ### `--sdk-oauth` is rejected
 

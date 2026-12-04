@@ -50,13 +50,13 @@ Failed logins print a stderr JSON error whose `detail` names the next step; rela
 
 | Where it fails | Meaning | Next step |
 |---|---|---|
-| Browser shows an error or "access denied" instead of a code | The account may not use the SDK app, or lacks a role the instance requires | Admin checks the user's roles and that **ServiceNow SDK** is active |
+| Browser shows an error or "access denied" instead of a code | The account may not use the SDK app, or lacks a role the instance requires (likely `sdk_support_admin`) | Admin checks the user's roles and that **ServiceNow SDK** is active |
 | `OAuth2 token request failed: invalid_grant` | Code expired, already used, or pasted with extra text | Run the login again and paste only the new code at once |
 | `invalid_client` / `unauthorized_client` | Wrong `client_id`, or no active **ServiceNow SDK** app | Check the client ID below; else use Option B |
-| `UNAUTHORIZED` on the token request (`server_error`, `access_denied`) | ServiceNow refused a token for this user: missing role, locked or inactive account | Admin compares the user's roles with a colleague who can sign in |
-| Login prints `"verified":false`, exit 5, status 401/403 | Signed in, but the user may not use the REST API: a role is missing | Token is kept. After the admin fix, `snow-cli-ro auth status --profile sdk --verify` |
+| `UNAUTHORIZED` on the token request (`server_error`, `access_denied`) | ServiceNow refused a token for this user: missing role (likely `sdk_support_admin`), locked or inactive account | Admin grants the role or compares the user's roles with a colleague who can sign in |
+| Login prints `"verified":false`, exit 5, status 401/403 | Signed in, but the user may not use the REST API: a role is missing (likely `sdk_support_admin`) | Token is kept. After the admin fix, `snow-cli-ro auth status --profile sdk --verify` |
 
-To compare roles, someone with access runs `snow-cli-ro table list sys_user_has_role --query 'user.user_name=<user>' --fields role.name,inherited --all --profile <their-profile>` for both users (see [auth-and-identity](auth-and-identity.md)). To check the SDK app's client ID with a working profile:
+Check `sdk_support_admin` first: users whose `--sdk-oauth` login failed lacked it (ServiceNow's SDK docs list `admin` for this login, so treat it as likely, not certain). Someone with access checks it with `snow-cli-ro table list sys_user_has_role --query 'user.user_name=<user>^role.name=sdk_support_admin' --fields role.name,inherited --profile <their-profile>`, or compares all roles by dropping the `^role.name=…` part and adding `--all`, for both users (see [auth-and-identity](auth-and-identity.md)). To check the SDK app's client ID with a working profile:
 
 ```bash
 snow-cli-ro table list oauth_entity --profile <existing-profile> \
