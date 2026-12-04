@@ -1359,10 +1359,10 @@ mod tests {
         );
     }
 
-    /// Opt-in: writes one directory-scoped master key to the real OS keychain
-    /// and deletes it again. CI sets this on the Windows runner.
-    const REAL_KEYCHAIN_TEST_ENV: &str = "SNOW_CLI_TEST_REAL_KEYCHAIN";
+    use crate::config::keychain::REAL_KEYCHAIN_TEST_ENV;
 
+    /// Opt-in: writes one directory-scoped master key to the real OS keychain
+    /// and deletes it again. CI sets `REAL_KEYCHAIN_TEST_ENV` on the Windows runner.
     #[test]
     fn keyring_mode_master_key_survives_a_new_process_in_the_real_keychain() {
         if std::env::var(REAL_KEYCHAIN_TEST_ENV).as_deref() != Ok("1") {

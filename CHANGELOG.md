@@ -7,6 +7,10 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cargo test` no longer touches the developer's real credentials.** The `profile edit`, `profile remove` and now-sdk import/export handlers now read and clear credentials in the config file they are given rather than the global `~/.servicenow`, so their unit tests stay in a temp directory. Previously `cargo test` could clear the logins of a real `dev` profile. Unit-test builds also refuse the OS keychain unless a test opts in with `SNOW_CLI_TEST_REAL_KEYCHAIN=1`. No change for users of the released binary.
+
 ## [0.14.0] - 2026-12-04
 
 ### Security

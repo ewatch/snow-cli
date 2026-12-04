@@ -340,7 +340,8 @@ pub(super) async fn handle_set_profile_with_oauth_options(
     // Clear the old credentials before saving a new instance origin or auth
     // method. Saving first and failing to clear (a locked vault file, an
     // unavailable keychain) would send the old secret to the new instance.
-    if credentials_need_clearing && let Err(error) = credentials::delete_profile_credentials(&name)
+    if credentials_need_clearing
+        && let Err(error) = credentials::delete_profile_credentials_at(config_path, &name)
     {
         tracing::warn!(
             profile = %name,
@@ -741,7 +742,7 @@ pub(super) async fn handle_delete_profile(
 
     // Best-effort credential cleanup (ADR-0006) for all supported types in one
     // atomic vault update; report the outcome so leftovers are visible.
-    let credentials_cleared = match credentials::delete_profile_credentials(&name) {
+    let credentials_cleared = match credentials::delete_profile_credentials_at(config_path, &name) {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
