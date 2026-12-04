@@ -174,6 +174,31 @@ pub fn legacy_keychain_vault_mismatch_hint_for(config_path: &Path) -> Option<&'s
     }
 }
 
+/// Hint for a missing credential in a custom config directory, which no longer
+/// falls back to the shared legacy keychain entries (see [`owns_legacy_entries`]).
+const CUSTOM_CONFIG_LEGACY_HINT: &str = " A custom SNOW_CLI_CONFIG does not read keychain entries saved by snow-cli before 0.12.0 (they belong to ~/.servicenow); to copy them here, run `snow-cli profile storage migrate`.";
+
+/// Return an actionable hint to append to a "no credential found" error, or
+/// `None` when the active store gives no reason to suspect a stored login.
+pub fn missing_credential_hint() -> Option<&'static str> {
+    missing_credential_hint_for(&AppConfig::config_path())
+}
+
+/// Pure helper for [`missing_credential_hint`] parameterized by config path.
+///
+/// Names two setups in which a login can exist but not be read: a vault
+/// file while `legacy-keychain` mode is active, and legacy keychain entries
+/// that a custom config directory in `keyring` mode no longer falls back to.
+pub fn missing_credential_hint_for(config_path: &Path) -> Option<&'static str> {
+    if let Some(hint) = legacy_keychain_vault_mismatch_hint_for(config_path) {
+        return Some(hint);
+    }
+    let resolved = resolve_mode_from_config_path(config_path).ok()?;
+    (resolved.mode == CredentialStoreMode::Keyring
+        && !owns_legacy_entries(&config_dir_for(config_path)))
+    .then_some(CUSTOM_CONFIG_LEGACY_HINT)
+}
+
 pub fn vault_path_for(config_dir: &Path) -> PathBuf {
     config_dir.join(VAULT_FILE_NAME)
 }
@@ -420,6 +445,10 @@ fn load_existing_key(
 }
 
 /// Persist a master key into the destination backing store for `mode`.
+///
+/// The keychain copy is base64 text written with `set_password`; reads go
+/// through [`FileKey::from_stored_bytes`], which also accepts the UTF-16LE
+/// form Windows Credential Manager returns for it.
 fn persist_key(mode: CredentialStoreMode, config_dir: &Path, key: &FileKey) -> anyhow::Result<()> {
     match mode {
         CredentialStoreMode::Keyring => {
@@ -464,19 +493,46 @@ fn unreadable_error(path: &Path, detail: &str) -> anyhow::Error {
     .into()
 }
 
-fn missing_key_detail(mode: CredentialStoreMode) -> &'static str {
-    match mode {
+/// Last-resort recovery when no key can be found. Storage-mode switches need
+/// the current key, so they cannot get a user out of this state.
+const MOVE_VAULT_ASIDE_HINT: &str =
+    "If the key is lost, rename credentials.enc and run `auth login` for a new vault";
+
+/// Explain why the key for `mode` is unavailable, pointing at another key
+/// source present next to the vault (without probing the keychain).
+///
+/// Kept short: user-facing errors are cut at
+/// [`crate::error::MAX_DIAGNOSTIC_CHARS`] together with the vault path.
+fn missing_key_detail(mode: CredentialStoreMode, config_dir: &Path) -> String {
+    let reason = match mode {
         CredentialStoreMode::Keyring => {
-            "exist but their master key is unavailable in the OS keychain (missing or locked). Unlock the keychain or check `snow-cli profile storage status`"
+            "exist, but their master key is missing or locked in the OS keychain"
         }
-        CredentialStoreMode::File => {
-            "exist but the key file credentials.key is missing. Restore credentials.key or switch storage mode"
+        CredentialStoreMode::File => "exist, but their key file credentials.key is missing",
+        CredentialStoreMode::Env => "exist, but SNOW_CLI_ENCRYPTION_KEY is not set",
+        CredentialStoreMode::LegacyKeychain => {
+            return "exist while legacy-keychain mode is selected".to_string();
         }
-        CredentialStoreMode::Env => {
-            "exist but SNOW_CLI_ENCRYPTION_KEY is not set. Export the base64 key and retry"
-        }
-        CredentialStoreMode::LegacyKeychain => "exist while legacy-keychain mode is selected",
+    };
+
+    let mut other_modes = Vec::new();
+    if mode != CredentialStoreMode::File && key_file_path_for(config_dir).exists() {
+        other_modes.push("credentials.key exists, so the vault may use credential_store \"file\"");
     }
+    if mode != CredentialStoreMode::Env
+        && std::env::var(ENCRYPTION_KEY_ENV).is_ok_and(|value| !value.trim().is_empty())
+    {
+        other_modes.push("SNOW_CLI_ENCRYPTION_KEY is set, so it may use \"env\"");
+    }
+    let other_modes = if other_modes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". {}; set the mode in config.toml or {STORE_MODE_ENV}",
+            other_modes.join("; ")
+        )
+    };
+    format!("{reason}{other_modes}. {MOVE_VAULT_ASIDE_HINT}")
 }
 
 fn decrypt_payload(key: &FileKey, raw: &[u8], path: &Path) -> anyhow::Result<VaultPayload> {
@@ -524,7 +580,7 @@ fn load_vault_for_read(
         return Ok(None);
     };
     let key = load_existing_key(mode, config_dir)?
-        .ok_or_else(|| unreadable_error(&path, missing_key_detail(mode)))?;
+        .ok_or_else(|| unreadable_error(&path, &missing_key_detail(mode, config_dir)))?;
     Ok(Some(decrypt_payload(&key, &raw, &path)?))
 }
 
@@ -542,7 +598,10 @@ fn load_or_create_for_write(
             let payload = decrypt_payload(&key, &bytes, &path)?;
             Ok((key, payload, path))
         }
-        (Some(_), None) => Err(unreadable_error(&path, missing_key_detail(mode))),
+        (Some(_), None) => Err(unreadable_error(
+            &path,
+            &missing_key_detail(mode, config_dir),
+        )),
         (None, Some(key)) => Ok((key, VaultPayload::default(), path)),
         (None, None) => {
             if mode == CredentialStoreMode::Env {
@@ -680,11 +739,47 @@ pub struct SwitchModeReport {
     pub key_migrated: bool,
     pub old_key_removed: bool,
     pub exported_to_legacy: Vec<String>,
+    /// Legacy per-profile keychain entries copied into the vault because the
+    /// target mode no longer reads them.
+    pub carried_from_legacy: Vec<String>,
     pub vault_path: String,
+}
+
+/// Whether legacy per-profile keychain entries (`<profile>:<type>`, not
+/// scoped by directory) can be attributed to the config in `config_dir`.
+///
+/// Only the default `~/.servicenow` directory qualifies: a custom
+/// `SNOW_CLI_CONFIG` shares those names with the default config. Implicit
+/// reads, deletes, and carries therefore happen only for the default
+/// directory; a custom one copies them only through an explicit
+/// `profile storage migrate`, so a same-named profile can neither use nor
+/// erase another config's login.
+pub(crate) fn owns_legacy_entries(config_dir: &Path) -> bool {
+    vault_key_account_for(config_dir) == VAULT_KEY_ACCOUNT
+}
+
+/// Read the legacy per-profile keychain entries of every configured profile.
+fn read_legacy_entries(config: &AppConfig) -> anyhow::Result<Vec<(String, Secret<String>)>> {
+    let mut entries = Vec::new();
+    for profile_name in config.profiles.keys() {
+        for cred_type in ALL_CREDENTIAL_TYPES {
+            let entry_key = format!("{profile_name}:{cred_type}");
+            if let Some(secret) = keychain::get_password(SERVICE_NAME, &entry_key)? {
+                entries.push((entry_key, Secret::new(secret)));
+            }
+        }
+    }
+    Ok(entries)
 }
 
 /// Switch `credential_store` in `config.toml` and migrate/re-wrap the vault key
 /// (or export entries back to legacy keychain) so existing logins keep working.
+///
+/// Legacy per-profile keychain entries are read only in `keyring` and
+/// `legacy-keychain` modes. Switching from those to `file` or `env` copies the
+/// configured profiles' legacy entries into the vault (default config
+/// directory only, see [`owns_legacy_entries`]), keeping entries the vault
+/// already has. The legacy entries themselves are left in place.
 pub fn switch_mode(
     config_path: &Path,
     target: CredentialStoreMode,
@@ -707,6 +802,29 @@ pub fn switch_mode(
     let previous = resolved.mode;
     let config_dir = config_dir_for(config_path);
     let vault_path = vault_path_for(&config_dir);
+
+    // Read legacy entries before taking the vault lock so an OS keychain
+    // prompt never blocks other processes on the lock.
+    let carry_legacy = previous != target
+        && matches!(
+            previous,
+            CredentialStoreMode::Keyring | CredentialStoreMode::LegacyKeychain
+        )
+        && matches!(target, CredentialStoreMode::File | CredentialStoreMode::Env)
+        && owns_legacy_entries(&config_dir);
+    let legacy_entries = if carry_legacy {
+        read_legacy_entries(&AppConfig::load_from(config_path)?).map_err(|error| {
+            ConfigError::new(
+                "CONFIG_INVALID",
+                format!(
+                    "Could not read legacy keychain credentials to carry them into the vault, so credential_store was not changed: {error}"
+                ),
+            )
+        })?
+    } else {
+        Vec::new()
+    };
+
     let _lock = acquire_vault_lock(&config_dir)?;
 
     if previous == target {
@@ -723,6 +841,7 @@ pub fn switch_mode(
             key_migrated: false,
             old_key_removed: false,
             exported_to_legacy: Vec::new(),
+            carried_from_legacy: Vec::new(),
             vault_path: vault_path.display().to_string(),
         });
     }
@@ -740,7 +859,10 @@ pub fn switch_mode(
     let decrypted_payload = match (&vault_bytes, &prev_key) {
         (Some(bytes), Some(key)) => Some(decrypt_payload(key, bytes, &vault_path)?),
         (Some(_), None) if previous.uses_vault() => {
-            return Err(unreadable_error(&vault_path, missing_key_detail(previous)));
+            return Err(unreadable_error(
+                &vault_path,
+                &missing_key_detail(previous, &config_dir),
+            ));
         }
         _ => None,
     };
@@ -750,6 +872,9 @@ pub fn switch_mode(
     let mut old_key_removed = false;
     let mut exported_to_legacy = Vec::new();
     let mut remove_vault_after_save = false;
+    // The key and current contents of the vault in the target mode, used to
+    // carry legacy entries into it.
+    let mut target_vault: Option<(FileKey, VaultPayload)> = None;
 
     match target {
         CredentialStoreMode::Keyring | CredentialStoreMode::File => {
@@ -760,20 +885,28 @@ pub fn switch_mode(
                 (Some(key), _, _) => {
                     persist_key(target, &config_dir, &key)?;
                     key_migrated = true;
+                    target_vault = Some((key, decrypted_payload.clone().unwrap_or_default()));
                 }
                 // Coming from `legacy-keychain` with an existing vault on disk:
                 // only succeed if the target already has a matching key that decrypts it.
                 (None, Some(existing), Some(bytes)) => {
-                    decrypt_payload(&existing, bytes, &vault_path)?;
+                    let payload = decrypt_payload(&existing, bytes, &vault_path)?;
+                    target_vault = Some((existing, payload));
                 }
                 (None, None, Some(_)) => {
-                    return Err(unreadable_error(&vault_path, missing_key_detail(target)));
+                    return Err(unreadable_error(
+                        &vault_path,
+                        &missing_key_detail(target, &config_dir),
+                    ));
                 }
-                (None, Some(_), None) => {}
+                (None, Some(existing), None) => {
+                    target_vault = Some((existing, VaultPayload::default()));
+                }
                 (None, None, None) => {
                     let fresh = FileKey::generate()?;
                     persist_key(target, &config_dir, &fresh)?;
                     key_migrated = true;
+                    target_vault = Some((fresh, VaultPayload::default()));
                 }
             }
         }
@@ -787,19 +920,19 @@ pub fn switch_mode(
                         ),
                     )
                 })?;
-            match (&decrypted_payload, &vault_bytes) {
+            let payload = match (&decrypted_payload, &vault_bytes) {
                 (Some(payload), _) => {
                     save_payload(&env_key, payload, &vault_path)?;
                     vault_rekeyed = true;
                     key_migrated = true;
+                    payload.clone()
                 }
-                (None, Some(bytes)) => {
-                    // Switching from `legacy-keychain` to `env` with an existing vault:
-                    // verify the env key decrypts it before changing config.
-                    decrypt_payload(&env_key, bytes, &vault_path)?;
-                }
-                (None, None) => {}
-            }
+                // Switching from `legacy-keychain` to `env` with an existing vault:
+                // verify the env key decrypts it before changing config.
+                (None, Some(bytes)) => decrypt_payload(&env_key, bytes, &vault_path)?,
+                (None, None) => VaultPayload::default(),
+            };
+            target_vault = Some((env_key, payload));
         }
         CredentialStoreMode::LegacyKeychain => {
             // Export all vault entries back to legacy per-profile keychain items
@@ -816,13 +949,38 @@ pub fn switch_mode(
         }
     }
 
-    // Persist config.toml; if that fails after re-encrypting the vault under a
-    // new env key, restore the original encrypted bytes so config and vault agree.
+    // Carry legacy entries the vault does not have yet; existing vault entries
+    // are newer than legacy ones, which keyring mode only used as a fallback.
+    let mut carried_from_legacy = Vec::new();
+    if !legacy_entries.is_empty()
+        && let Some((key, mut payload)) = target_vault
+    {
+        for (entry_key, secret) in legacy_entries {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                payload.entries.entry(entry_key.clone())
+            {
+                slot.insert(secret);
+                carried_from_legacy.push(entry_key);
+            }
+        }
+        if !carried_from_legacy.is_empty() {
+            save_payload(&key, &payload, &vault_path)?;
+        }
+    }
+    let vault_rewritten = vault_rekeyed || !carried_from_legacy.is_empty();
+
+    // Persist config.toml; if that fails after rewriting the vault, restore
+    // the original vault (or remove the new one) so config and vault agree.
     let mut config = AppConfig::load_from(config_path)?;
     config.credential_store = Some(target.as_str().to_string());
     if let Err(save_err) = config.save_to(config_path) {
-        if vault_rekeyed && let Some(original) = vault_bytes.as_deref() {
-            let _ = encrypted_store::write_atomic(&vault_path, original, VAULT_FILE_NAME);
+        if vault_rewritten {
+            let _ = match vault_bytes.as_deref() {
+                Some(original) => {
+                    encrypted_store::write_atomic(&vault_path, original, VAULT_FILE_NAME)
+                }
+                None => std::fs::remove_file(&vault_path).map_err(Into::into),
+            };
         }
         return Err(save_err);
     }
@@ -866,6 +1024,7 @@ pub fn switch_mode(
         key_migrated,
         old_key_removed,
         exported_to_legacy,
+        carried_from_legacy,
         vault_path: vault_path.display().to_string(),
     })
 }
@@ -898,18 +1057,17 @@ pub fn migrate_legacy_keychain(
 
     let config = AppConfig::load_from(config_path)?;
     let config_dir = config_dir_for(config_path);
+    if delete_legacy && !owns_legacy_entries(&config_dir) {
+        return Err(ConfigError::new(
+            "CONFIG_INVALID",
+            "`--delete-legacy` is only available for the default ~/.servicenow config: legacy keychain entries are shared with it by profile name, so deleting them here could remove its logins. Run `profile storage migrate` without `--delete-legacy`.",
+        )
+        .into());
+    }
 
     // Read legacy keychain items BEFORE acquiring the exclusive vault lock so
     // interactive OS keychain prompts never block other processes on the file lock.
-    let mut legacy_entries = Vec::new();
-    for profile_name in config.profiles.keys() {
-        for cred_type in ALL_CREDENTIAL_TYPES {
-            let entry_key = format!("{profile_name}:{cred_type}");
-            if let Some(secret) = keychain::get_password(SERVICE_NAME, &entry_key)? {
-                legacy_entries.push((entry_key, Secret::new(secret)));
-            }
-        }
-    }
+    let legacy_entries = read_legacy_entries(&config)?;
 
     let _lock = acquire_vault_lock(&config_dir)?;
     let (file_key, mut payload, vault_path) = load_or_create_for_write(resolved.mode, &config_dir)?;
@@ -1172,6 +1330,76 @@ mod tests {
     }
 
     #[test]
+    fn missing_key_detail_names_other_key_sources_within_the_message_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let detail = missing_key_detail(CredentialStoreMode::Keyring, dir.path());
+        assert!(!detail.contains("credentials.key exists"), "{detail}");
+        assert!(detail.contains("rename credentials.enc"), "{detail}");
+
+        std::fs::write(key_file_path_for(dir.path()), "key").unwrap();
+        let detail = missing_key_detail(CredentialStoreMode::Keyring, dir.path());
+        assert!(detail.contains("credential_store \"file\""), "{detail}");
+        // File mode itself does not point at its own key file.
+        let file_detail = missing_key_detail(CredentialStoreMode::File, dir.path());
+        assert!(!file_detail.contains("may use"), "{file_detail}");
+
+        // Worst case: both other sources named, with a typical Windows vault
+        // path, must survive the error renderer's length bound intact.
+        let worst = format!(
+            "{} SNOW_CLI_ENCRYPTION_KEY is set, so it may use \"env\";",
+            unreadable_error(
+                Path::new(r"C:\Users\firstname.lastname\.servicenow\credentials.enc"),
+                &detail,
+            )
+        );
+        assert!(
+            worst.chars().count() <= crate::error::MAX_DIAGNOSTIC_CHARS,
+            "{} chars: {worst}",
+            worst.chars().count()
+        );
+    }
+
+    use crate::config::keychain::REAL_KEYCHAIN_TEST_ENV;
+
+    /// Opt-in: writes one directory-scoped master key to the real OS keychain
+    /// and deletes it again. CI sets `REAL_KEYCHAIN_TEST_ENV` on the Windows runner.
+    #[test]
+    fn keyring_mode_master_key_survives_a_new_process_in_the_real_keychain() {
+        if std::env::var(REAL_KEYCHAIN_TEST_ENV).as_deref() != Ok("1") {
+            return;
+        }
+        assert!(
+            std::env::var("SNOW_CLI_TEST_KEYCHAIN_STORE").is_err(),
+            "the real keychain test must not run against the plaintext test store"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let account = vault_key_account_for(dir.path());
+        clear_key_cache();
+
+        let outcome = std::panic::catch_unwind(|| {
+            set_entry(
+                CredentialStoreMode::Keyring,
+                dir.path(),
+                "dev:password",
+                "round-trip",
+            )
+            .unwrap();
+            // A new process has no cached key and must decode the stored one.
+            clear_key_cache();
+            match get_entry(CredentialStoreMode::Keyring, dir.path(), "dev:password").unwrap() {
+                VaultLookup::Found(value) => assert_eq!(value, "round-trip"),
+                VaultLookup::Missing => panic!("expected stored password"),
+            }
+        });
+
+        clear_key_cache();
+        keychain::delete_password(SERVICE_NAME, &account).unwrap();
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[test]
     fn legacy_keychain_vault_mismatch_hint_requires_legacy_mode_and_vault_file() {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
@@ -1196,5 +1424,34 @@ mod tests {
         )
         .unwrap();
         assert!(legacy_keychain_vault_mismatch_hint_for(&config_path).is_none());
+    }
+
+    #[test]
+    fn missing_credential_hint_points_custom_keyring_configs_to_migrate() {
+        // A temp dir is never ~/.servicenow, so it is a custom config.
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&config_path, "default_profile = \"\"\n").unwrap();
+
+        let hint = missing_credential_hint_for(&config_path).unwrap();
+        assert!(hint.contains("profile storage migrate"), "{hint}");
+
+        // File mode never read legacy entries, so nothing changed for it.
+        std::fs::write(
+            &config_path,
+            "default_profile = \"\"\ncredential_store = \"file\"\n",
+        )
+        .unwrap();
+        assert!(missing_credential_hint_for(&config_path).is_none());
+
+        // The vault mismatch hint still wins in legacy-keychain mode.
+        std::fs::write(
+            &config_path,
+            "default_profile = \"\"\ncredential_store = \"legacy-keychain\"\n",
+        )
+        .unwrap();
+        std::fs::write(vault_path_for(dir.path()), b"vault-bytes").unwrap();
+        let hint = missing_credential_hint_for(&config_path).unwrap();
+        assert!(hint.contains("profile storage status"), "{hint}");
     }
 }

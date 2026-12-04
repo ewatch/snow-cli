@@ -337,23 +337,22 @@ pub(super) async fn handle_set_profile_with_oauth_options(
         config.default_profile = name.clone();
     }
 
-    config.save_to(config_path)?;
-
-    let mut credentials_cleared = false;
-    if credentials_need_clearing {
-        match credentials::delete_profile_credentials(&name) {
-            Ok(()) => {
-                credentials_cleared = true;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    profile = %name,
-                    %error,
-                    "Failed to clear stored credentials after changing profile instance or auth method"
-                );
-            }
-        }
+    // Clear the old credentials before saving a new instance origin or auth
+    // method. Saving first and failing to clear (a locked vault file, an
+    // unavailable keychain) would send the old secret to the new instance.
+    if credentials_need_clearing
+        && let Err(error) = credentials::delete_profile_credentials_at(config_path, &name)
+    {
+        tracing::warn!(
+            profile = %name,
+            %error,
+            "Profile not changed: its stored credentials could not be cleared before changing the instance or auth method"
+        );
+        return Err(error);
     }
+
+    config.save_to(config_path)?;
+    let credentials_cleared = credentials_need_clearing;
 
     let action = if is_update { "updated" } else { "created" };
     tracing::info!("Profile '{}' {}", name, action);
@@ -741,13 +740,25 @@ pub(super) async fn handle_delete_profile(
 
     config.save_to(config_path)?;
 
-    // Best-effort credential cleanup for all supported types in one atomic vault update.
-    let _ = credentials::delete_profile_credentials(&name);
+    // Best-effort credential cleanup (ADR-0006) for all supported types in one
+    // atomic vault update; report the outcome so leftovers are visible.
+    let credentials_cleared = match credentials::delete_profile_credentials_at(config_path, &name) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                profile = %name,
+                %error,
+                "Profile removed, but its stored credentials could not be deleted; a new profile with this name would reuse them until `auth logout` succeeds for it"
+            );
+            false
+        }
+    };
 
     let result = serde_json::json!({
         "status": "deleted",
         "profile": name,
         "default_profile": config.default_profile,
+        "credentials_cleared": credentials_cleared,
     });
     Ok(result)
 }

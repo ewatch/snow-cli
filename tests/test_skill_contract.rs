@@ -66,6 +66,12 @@ fn rust_sources(root: &Path) -> String {
     all
 }
 
+/// Read a skill file as it is committed (LF line endings), so a Windows
+/// checkout with `core.autocrlf` measures and parses the same text.
+fn read_committed_text(path: &Path) -> String {
+    fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
 /// Returns the frontmatter as `key -> value` for single-line keys.
 fn frontmatter(skill_md: &str) -> Vec<(String, String)> {
     let body = skill_md
@@ -129,7 +135,7 @@ fn documented_error_codes_exist_in_source() {
 
 #[test]
 fn skill_frontmatter_is_valid() {
-    let skill_md = fs::read_to_string(skill_dir().join("SKILL.md")).unwrap();
+    let skill_md = read_committed_text(&skill_dir().join("SKILL.md"));
     let fields = frontmatter(&skill_md);
     let get = |key: &str| {
         fields
@@ -189,7 +195,7 @@ fn skill_files_stay_within_size_budgets() {
     let skill = skill_dir();
     let mut over = Vec::new();
     for file in markdown_files(&skill) {
-        let size = fs::metadata(&file).unwrap().len() as usize;
+        let size = read_committed_text(&file).len();
         let budget = if file == skill.join("SKILL.md") {
             SKILL_MD_MAX_BYTES
         } else {

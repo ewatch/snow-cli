@@ -56,14 +56,26 @@ impl FileKey {
         Ok(Self(bytes))
     }
 
-    /// Decode a raw 32-byte slice or a strict base64-encoded 32-byte string.
+    /// Decode a key read from the OS keychain with `get_secret`: raw 32 bytes,
+    /// or strict base64 text encoded as UTF-8 or UTF-16LE.
+    ///
+    /// Keys are stored as text with `set_password`. Windows Credential Manager
+    /// keeps text as UTF-16LE and `get_secret` returns that blob undecoded,
+    /// while macOS and Linux keep UTF-8.
     pub(crate) fn from_stored_bytes(stored: &[u8]) -> Option<Self> {
         if let Ok(raw) = <[u8; KEY_LEN]>::try_from(stored) {
             return Some(Self(raw));
         }
-        std::str::from_utf8(stored)
+        if let Some(key) = std::str::from_utf8(stored)
             .ok()
             .map(str::trim)
+            .and_then(Self::decode_base64)
+        {
+            return Some(key);
+        }
+        decode_utf16le(stored)
+            .as_deref()
+            .map(|text| text.trim())
             .and_then(Self::decode_base64)
     }
 
@@ -78,6 +90,19 @@ impl FileKey {
     pub(crate) fn encode_base64(&self) -> String {
         BASE64.encode(self.0)
     }
+}
+
+/// Decode little-endian UTF-16 text, as Windows Credential Manager stores it.
+fn decode_utf16le(bytes: &[u8]) -> Option<zeroize::Zeroizing<String>> {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let units = pairs.iter().map(|pair| u16::from_le_bytes(*pair));
+    char::decode_utf16(units)
+        .collect::<Result<String, _>>()
+        .ok()
+        .map(zeroize::Zeroizing::new)
 }
 
 /// Typed failure modes when decoding or decrypting an encrypted envelope.
@@ -202,6 +227,7 @@ pub(crate) fn acquire_exclusive_lock(
     timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<std::fs::File> {
     let dir = normalized_parent_dir(lock_path);
+    #[cfg(unix)]
     let existed = dir.exists();
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -264,6 +290,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], file_name: &str) -> anyhow
     let dir = normalized_parent_dir(path);
     // Restrict only a directory created here: an existing one (possibly a
     // symlink to a shared directory) keeps the permissions its owner chose.
+    #[cfg(unix)]
     let existed = dir.exists();
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -357,6 +384,35 @@ mod tests {
         assert!(FileKey::decode_base64(&encoded[..40]).is_none());
         assert!(FileKey::decode_base64(&format!("{encoded}x")).is_none());
         assert!(FileKey::decode_base64(&BASE64.encode([9u8; 16])).is_none());
+    }
+
+    #[test]
+    fn stored_key_decodes_from_raw_utf8_and_utf16le_forms() {
+        let key = FileKey::generate().unwrap();
+        let encoded = key.encode_base64();
+        let utf16le: Vec<u8> = encoded.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // Windows Credential Manager returns a `set_password` value this way.
+        assert_eq!(utf16le.len(), 88);
+
+        assert_eq!(FileKey::from_stored_bytes(&key.0), Some(key.clone()));
+        assert_eq!(
+            FileKey::from_stored_bytes(encoded.as_bytes()),
+            Some(key.clone())
+        );
+        assert_eq!(
+            FileKey::from_stored_bytes(format!("{encoded}\n").as_bytes()),
+            Some(key.clone())
+        );
+        assert_eq!(FileKey::from_stored_bytes(&utf16le), Some(key));
+
+        // Malformed text in either encoding is still rejected.
+        let short: Vec<u8> = encoded[..40]
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(FileKey::from_stored_bytes(&short).is_none());
+        assert!(FileKey::from_stored_bytes(&utf16le[..87]).is_none());
+        assert!(FileKey::from_stored_bytes(b"not a key").is_none());
     }
 
     #[test]

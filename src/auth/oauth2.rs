@@ -25,6 +25,13 @@ pub const DEFAULT_OAUTH_SCOPE: &str = "useraccount";
 /// token request must repeat it exactly.
 pub const SDK_OAUTH_REDIRECT_URI: &str = "/sdk-oauth.do";
 
+/// Client ID of the built-in "ServiceNow SDK" OAuth application.
+///
+/// The same public client on every instance that ships the app; profiles for
+/// `auth login --sdk-oauth` use it as `client_id`. Error hints name it so a
+/// user can compare it with the profile.
+pub const SDK_OAUTH_CLIENT_ID: &str = "543e5655f77746a28228c6009a599dfb";
+
 /// Scope requested by `@servicenow/sdk-cli` for the manual-code flow (none).
 pub const SDK_OAUTH_SCOPE: &str = "";
 
@@ -458,8 +465,7 @@ impl OAuth2Auth {
 
         let Some(stored_token) = self.get_stored_oauth_token().await? else {
             let profile = self.profile_label();
-            let hint =
-                crate::config::vault::legacy_keychain_vault_mismatch_hint().unwrap_or_default();
+            let hint = crate::config::vault::missing_credential_hint().unwrap_or_default();
             return Err(crate::auth::AuthenticationError::new(format!(
                 "No OAuth token found for profile '{profile}'. Run `snow-cli auth login --profile {profile}` to complete the authorization-code browser flow.{hint}"
             ))

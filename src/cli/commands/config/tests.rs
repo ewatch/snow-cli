@@ -190,6 +190,48 @@ async fn test_config_set_profile_updates_existing() {
 }
 
 #[tokio::test]
+async fn test_config_set_profile_clears_credentials_of_the_edited_config() {
+    let (_tmp, config_path) = temp_config_path();
+    handle_init(
+        &config_path,
+        Some("https://dev.service-now.com".to_string()),
+        Some(CliAuthMethod::Basic),
+        Some("admin".to_string()),
+        None,
+        "dev".to_string(),
+    )
+    .await
+    .unwrap();
+    // A key file keeps the vault inside the temp dir; the keychain guard
+    // fails the test if any credential call escapes to the real keychain.
+    let mut config = AppConfig::load_from(&config_path).unwrap();
+    config.credential_store = Some("file".to_string());
+    config.save_to(&config_path).unwrap();
+    credentials::store_credential_at(&config_path, "dev", "password", "old-host-secret").unwrap();
+
+    handle_set_profile(
+        &config_path,
+        "dev".to_string(),
+        Some("https://other.service-now.com".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        credentials::snapshot_stored_credential_at(&config_path, "dev", "password").unwrap(),
+        None,
+        "the old host's password must be cleared from the edited config's vault"
+    );
+}
+
+#[tokio::test]
 async fn test_config_set_profile_requires_instance_for_new() {
     let (_tmp, config_path) = temp_config_path();
     // Init

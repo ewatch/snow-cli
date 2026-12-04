@@ -92,7 +92,7 @@ impl ApiError {
         if let Some(oauth_error) = parsed_body.as_ref().and_then(oauth_error_name_from_value) {
             return Self {
                 code: code.to_string(),
-                message: format!("OAuth2 token request failed: {oauth_error}"),
+                message: format!("{OAUTH_TOKEN_FAILURE_PREFIX}{oauth_error}"),
                 status,
                 detail: None,
                 instance: instance.to_string(),
@@ -135,7 +135,17 @@ impl ApiError {
     pub fn is_record_not_found(&self) -> bool {
         self.status == 404 && self.code == "RECORD_NOT_FOUND"
     }
+
+    /// The RFC 6749 error name of a rejected OAuth token request, such as
+    /// `invalid_grant`, or `None` for any other failure.
+    pub fn oauth_error(&self) -> Option<&str> {
+        self.message.strip_prefix(OAUTH_TOKEN_FAILURE_PREFIX)
+    }
 }
+
+/// Message prefix for a token request that returned an allow-listed OAuth
+/// error name; [`ApiError::oauth_error`] reads the name back.
+const OAUTH_TOKEN_FAILURE_PREFIX: &str = "OAuth2 token request failed: ";
 
 /// OAuth 2.0 error names from RFC 6749 sections 4.1.2.1 and 5.2.
 /// An allow-list prevents a server-controlled `error` string echoing secrets.

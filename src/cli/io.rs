@@ -24,6 +24,15 @@ pub fn read_to_string_limited<R: std::io::Read>(
     Ok(buf)
 }
 
+/// Remove leading byte-order marks from piped text.
+///
+/// Windows PowerShell 5.1 prefixes piped native-command input with U+FEFF
+/// when `$OutputEncoding` emits a BOM. The mark is invisible, so a piped
+/// secret would otherwise be stored with it and fail authentication.
+pub fn strip_byte_order_marks(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
 /// Reads a user-supplied input file, reporting failures as
 /// [`InputFileError`](crate::error::InputFileError) so the error names the
 /// argument (for example `--file`) without echoing the private path.
@@ -186,6 +195,14 @@ mod tests {
             read_to_string_limited(std::io::Cursor::new(b"abc"), 5, "stdin").unwrap(),
             "abc"
         );
+    }
+
+    #[test]
+    fn strip_byte_order_marks_removes_only_leading_marks() {
+        assert_eq!(strip_byte_order_marks("\u{feff}abc"), "abc");
+        assert_eq!(strip_byte_order_marks("\u{feff}\u{feff}abc"), "abc");
+        assert_eq!(strip_byte_order_marks("a\u{feff}bc"), "a\u{feff}bc");
+        assert_eq!(strip_byte_order_marks("abc"), "abc");
     }
 
     #[test]

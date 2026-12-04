@@ -15,10 +15,11 @@ fn config(instance: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::
         "default_profile='native'\n[profiles.native]\ninstance='{instance}'\nauth_method='native_session'\n[profiles.source]\ninstance='{instance}'\nauth_method='basic'\nusername='admin'\n"
     ));
     let store = dir.path().join("keychain.json");
-    common::write_test_keychain_entry(
+    common::write_stored_credential(
+        &config_path,
         &store,
-        "snow-cli",
-        "native:native_session",
+        "native",
+        "native_session",
         &json!({
             "instance":instance,"cookie_header":"JSESSIONID=initial-secret; route=node1",
             "csrf_token":"csrf-secret", "authenticated_user":"admin"

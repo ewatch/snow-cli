@@ -98,30 +98,14 @@ auth_method = "api_key"
 
 #[test]
 fn legacy_keychain_entries_work_via_fallback_and_migrate_cleanly() {
-    let (_dir, config_path) = common::create_temp_config(
-        r#"
-default_profile = "dev"
-
-[profiles.dev]
-instance = "https://dev.service-now.com"
-auth_method = "basic"
-username = "admin"
-
-[profiles.prod]
-instance = "https://prod.service-now.com"
-auth_method = "basic"
-username = "admin"
-"#,
-    );
+    // Legacy entries belong to the default ~/.servicenow config only.
+    let (home, config_path) = default_location_config(TWO_BASIC_PROFILES);
     let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
     common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "legacy-pw");
     common::write_test_keychain_entry(&keychain_store, "snow-cli", "prod:password", "stale-prod");
 
     // Pre-populate prod in the vault so migration skips it (and must NOT delete its legacy entry).
-    cargo_bin_cmd!("snow-cli")
-        .env("SNOW_CLI_CONFIG", &config_path)
-        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
-        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+    cmd_with_home("snow-cli", home.path(), &keychain_store)
         .args([
             "auth",
             "login",
@@ -135,10 +119,7 @@ username = "admin"
         .success();
 
     // Pre-migration: `auth status` transparently sees dev's legacy keychain entry.
-    let status = cargo_bin_cmd!("snow-cli-ro")
-        .env("SNOW_CLI_CONFIG", &config_path)
-        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
-        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+    let status = cmd_with_home("snow-cli-ro", home.path(), &keychain_store)
         .args(["auth", "status", "--profile", "dev"])
         .assert()
         .success();
@@ -148,10 +129,7 @@ username = "admin"
     );
 
     // Migrate and delete migrated legacy per-profile entries.
-    let migrate = cargo_bin_cmd!("snow-cli")
-        .env("SNOW_CLI_CONFIG", &config_path)
-        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
-        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+    let migrate = cmd_with_home("snow-cli", home.path(), &keychain_store)
         .args(["profile", "storage", "migrate", "--delete-legacy"])
         .assert()
         .success();
@@ -181,6 +159,223 @@ username = "admin"
             .as_deref(),
         Some("newer-prod")
     );
+}
+
+/// A temp home whose `.servicenow/config.toml` is the *default* config
+/// location, so legacy per-profile keychain entries belong to it.
+fn default_location_config(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join(".servicenow");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+    std::fs::write(&config_path, content).unwrap();
+    (home, config_path)
+}
+
+/// `snow-cli` (or `snow-cli-ro`) using `home` as the user's home directory
+/// and its default config location.
+fn cmd_with_home(
+    bin: &str,
+    home: &std::path::Path,
+    keychain_store: &std::path::Path,
+) -> assert_cmd::Command {
+    let mut cmd = if bin == "snow-cli-ro" {
+        cargo_bin_cmd!("snow-cli-ro")
+    } else {
+        cargo_bin_cmd!("snow-cli")
+    };
+    cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("SNOW_CLI_CONFIG")
+        .env_remove("SNOW_CLI_CREDENTIAL_STORE")
+        .env_remove("SNOW_CLI_PASSWORD")
+        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", keychain_store)
+        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1");
+    cmd
+}
+
+const TWO_BASIC_PROFILES: &str = r#"
+default_profile = "dev"
+
+[profiles.dev]
+instance = "https://dev.service-now.com"
+auth_method = "basic"
+username = "admin"
+
+[profiles.prod]
+instance = "https://prod.service-now.com"
+auth_method = "basic"
+username = "admin"
+"#;
+
+#[test]
+fn switching_keyring_to_file_carries_legacy_only_logins_into_the_vault() {
+    let (home, config_path) = default_location_config(TWO_BASIC_PROFILES);
+    let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
+    // dev exists only as a pre-0.12 legacy entry; prod also has a newer vault entry.
+    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "legacy-dev");
+    common::write_test_keychain_entry(&keychain_store, "snow-cli", "prod:password", "stale-prod");
+    cmd_with_home("snow-cli", home.path(), &keychain_store)
+        .args([
+            "auth",
+            "login",
+            "--profile",
+            "prod",
+            "--password",
+            "newer-prod",
+            "--no-verify",
+        ])
+        .assert()
+        .success();
+
+    let switched = cmd_with_home("snow-cli", home.path(), &keychain_store)
+        .args(["profile", "storage", "set", "file"])
+        .assert()
+        .success();
+    let report = stdout_json(switched.get_output());
+    assert_eq!(report["mode"], "file");
+    assert_eq!(
+        report["carried_from_legacy"],
+        serde_json::json!(["dev:password"])
+    );
+
+    // File mode never reads legacy entries, so both logins must now come
+    // from the vault: deny any keychain access to prove it.
+    for (profile, expected) in [("dev", "legacy-dev"), ("prod", "newer-prod")] {
+        let status = cmd_with_home("snow-cli-ro", home.path(), &keychain_store)
+            .env_remove("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN")
+            .args(["auth", "status", "--profile", profile])
+            .assert()
+            .success();
+        assert_eq!(
+            stdout_json(status.get_output())["credentials_present"],
+            true
+        );
+        assert_eq!(
+            common::read_stored_credential(&config_path, &keychain_store, profile, "password")
+                .as_deref(),
+            Some(expected)
+        );
+    }
+    // Legacy entries are copied, never deleted, by a switch.
+    assert_eq!(
+        common::read_test_keychain_entry(&keychain_store, "snow-cli", "dev:password").as_deref(),
+        Some("legacy-dev")
+    );
+}
+
+#[test]
+fn switching_legacy_keychain_to_file_carries_logins_into_a_new_vault() {
+    let (home, config_path) = default_location_config(&format!(
+        "credential_store = \"legacy-keychain\"\n{TWO_BASIC_PROFILES}"
+    ));
+    let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
+    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "legacy-dev");
+
+    let switched = cmd_with_home("snow-cli", home.path(), &keychain_store)
+        .args(["profile", "storage", "set", "file"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_json(switched.get_output())["carried_from_legacy"],
+        serde_json::json!(["dev:password"])
+    );
+    let status = cmd_with_home("snow-cli-ro", home.path(), &keychain_store)
+        .env_remove("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN")
+        .args(["auth", "status", "--profile", "dev"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_json(status.get_output())["credentials_present"],
+        true
+    );
+    assert!(
+        config_path
+            .parent()
+            .unwrap()
+            .join("credentials.enc")
+            .exists()
+    );
+}
+
+#[test]
+fn switching_a_custom_config_dir_does_not_copy_shared_legacy_entries() {
+    // Legacy entries are not scoped by directory; with a custom SNOW_CLI_CONFIG
+    // they may belong to the default config, so a switch must not copy them.
+    let (_dir, config_path) = common::create_temp_config(TWO_BASIC_PROFILES);
+    let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
+    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "not-mine");
+
+    let switched = cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
+        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+        .args(["profile", "storage", "set", "file"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_json(switched.get_output())["carried_from_legacy"],
+        serde_json::json!([])
+    );
+    assert!(
+        !config_path
+            .parent()
+            .unwrap()
+            .join("credentials.enc")
+            .exists()
+    );
+    assert_eq!(
+        common::read_test_keychain_entry(&keychain_store, "snow-cli", "dev:password").as_deref(),
+        Some("not-mine")
+    );
+}
+
+#[test]
+fn profile_edit_to_a_new_instance_is_refused_when_old_credentials_cannot_be_cleared() {
+    let (_dir, config_path) = common::create_temp_config(TWO_BASIC_PROFILES);
+    let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
+    let key_account = vault_key_account_for(config_path.parent().unwrap());
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
+        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+        .args([
+            "auth",
+            "login",
+            "--password",
+            "old-host-secret",
+            "--no-verify",
+        ])
+        .assert()
+        .success();
+    // Lose the master key: the vault can no longer be rewritten to clear dev.
+    let mut store: Value =
+        serde_json::from_str(&std::fs::read_to_string(&keychain_store).unwrap()).unwrap();
+    store["snow-cli"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&key_account);
+    std::fs::write(&keychain_store, store.to_string()).unwrap();
+
+    cargo_bin_cmd!("snow-cli")
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
+        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+        .args([
+            "profile",
+            "edit",
+            "dev",
+            "--instance",
+            "https://other.service-now.com",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("CREDENTIALS_UNREADABLE"));
+
+    // The edit was not saved, so the stored secret stays bound to the old host.
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    assert!(config.contains("https://dev.service-now.com"), "{config}");
+    assert!(!config.contains("other.service-now.com"), "{config}");
 }
 
 #[tokio::test]
@@ -457,7 +652,8 @@ async fn confidential_oauth_authorization_code_refreshes_across_upgrade_from_leg
         .mount(&server)
         .await;
 
-    let (_dir, config_path) = common::create_temp_config(&format!(
+    // Legacy entries are read only for the default ~/.servicenow config.
+    let (home, _config_path) = default_location_config(&format!(
         r#"
 default_profile = "corp"
 
@@ -470,6 +666,13 @@ oauth_grant_type = "authorization_code"
         server.uri()
     ));
     let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
+    let auth_token = || {
+        let mut cmd = cmd_with_home("snow-cli", home.path(), &keychain_store);
+        cmd.env_remove("SNOW_CLI_CLIENT_SECRET")
+            .env_remove("SNOW_CLI_OAUTH_TOKEN")
+            .args(["auth", "token"]);
+        cmd
+    };
 
     // Seed legacy per-profile keychain entries with an already-expired access token.
     common::write_test_keychain_entry(
@@ -487,29 +690,95 @@ oauth_grant_type = "authorization_code"
 
     // First refresh reads both from legacy keychain and writes the new `oauth_token`
     // (with expires_in=1, already within the 30s refresh skew window) into the vault.
-    cargo_bin_cmd!("snow-cli")
-        .env("SNOW_CLI_CONFIG", &config_path)
-        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
-        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
-        .env_remove("SNOW_CLI_CLIENT_SECRET")
-        .env_remove("SNOW_CLI_OAUTH_TOKEN")
-        .args(["auth", "token"])
+    auth_token()
         .assert()
         .success()
         .stdout("refreshed-access-token");
 
     // Second refresh reads `oauth_token` from the vault AND must STILL find
     // `client_secret` in the legacy keychain fallback!
-    cargo_bin_cmd!("snow-cli")
-        .env("SNOW_CLI_CONFIG", &config_path)
-        .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
-        .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
-        .env_remove("SNOW_CLI_CLIENT_SECRET")
-        .env_remove("SNOW_CLI_OAUTH_TOKEN")
-        .args(["auth", "token"])
+    auth_token()
         .assert()
         .success()
         .stdout("refreshed-access-token");
+}
+
+/// A custom `SNOW_CLI_CONFIG` must neither use nor erase the legacy
+/// per-profile keychain entries that the default config shares by name; it
+/// copies them only through an explicit `profile storage migrate`.
+#[test]
+fn custom_config_ignores_shared_legacy_entries_until_migrated() {
+    let (_dir, config_path) = common::create_temp_config(TWO_BASIC_PROFILES);
+    let (_kc_dir, keychain_store) = common::create_temp_keychain_store();
+    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "shared-pw");
+    let cmd = |bin: &str| {
+        let mut cmd = if bin == "snow-cli-ro" {
+            cargo_bin_cmd!("snow-cli-ro")
+        } else {
+            cargo_bin_cmd!("snow-cli")
+        };
+        cmd.env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_TEST_KEYCHAIN_STORE", &keychain_store)
+            .env("SNOW_CLI_ALLOW_PLAINTEXT_TEST_KEYCHAIN", "1")
+            .env_remove("SNOW_CLI_CREDENTIAL_STORE")
+            .env_remove("SNOW_CLI_PASSWORD");
+        cmd
+    };
+
+    // Not read: the login is reported missing, with a pointer to migrate.
+    let status = cmd("snow-cli-ro")
+        .args(["auth", "status", "--profile", "dev"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_json(status.get_output())["credentials_present"],
+        false
+    );
+    cmd("snow-cli")
+        .args(["auth", "token", "--profile", "dev", "--reveal"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("profile storage migrate"));
+
+    // Not deleted: logout and remove leave the shared entry alone.
+    cmd("snow-cli")
+        .args(["auth", "logout", "--profile", "dev"])
+        .assert()
+        .success();
+    cmd("snow-cli")
+        .args(["profile", "remove", "prod"])
+        .assert()
+        .success();
+    assert_eq!(
+        common::read_test_keychain_entry(&keychain_store, "snow-cli", "dev:password").as_deref(),
+        Some("shared-pw")
+    );
+
+    // Deleting shared entries from here is refused before anything changes.
+    cmd("snow-cli")
+        .args(["profile", "storage", "migrate", "--delete-legacy"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--delete-legacy"));
+    assert!(!config_path.with_file_name("credentials.enc").exists());
+
+    // An explicit migrate copies the entry and leaves the original in place.
+    let migrate = cmd("snow-cli")
+        .args(["profile", "storage", "migrate"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_json(migrate.get_output())["migrated"],
+        serde_json::json!(["dev:password"])
+    );
+    assert_eq!(
+        common::read_stored_credential(&config_path, &keychain_store, "dev", "password").as_deref(),
+        Some("shared-pw")
+    );
+    assert_eq!(
+        common::read_test_keychain_entry(&keychain_store, "snow-cli", "dev:password").as_deref(),
+        Some("shared-pw")
+    );
 }
 
 #[test]

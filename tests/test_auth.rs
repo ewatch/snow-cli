@@ -500,6 +500,23 @@ async fn mount_authorization_code_token(server: &MockServer, expected_calls: u64
         .await;
 }
 
+/// The identity request `auth login` makes with the newly issued OAuth token.
+async fn mount_oauth_current_user(server: &MockServer, response: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path("/api/now/table/sys_user"))
+        .and(header("Authorization", "Bearer sdk-access-token"))
+        .respond_with(response)
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+fn current_user_response() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "result": [{"sys_id": ADMIN_SYS_ID, "user_name": "sdk.user"}]
+    }))
+}
+
 /// Decode `application/x-www-form-urlencoded` pairs (also used for URL queries).
 fn form_params(encoded: &str) -> std::collections::HashMap<String, String> {
     url::form_urlencoded::parse(encoded.as_bytes())
@@ -529,13 +546,20 @@ async fn token_request_params(server: &MockServer) -> std::collections::HashMap<
 async fn test_auth_login_sdk_oauth_exchanges_pasted_code_without_listener() {
     let server = MockServer::start().await;
     mount_authorization_code_token(&server, 1).await;
+    mount_oauth_current_user(&server, current_user_response()).await;
     // Occupy the profile's loopback port: SDK mode must not try to bind it.
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = occupied.local_addr().unwrap().port();
     let (_dir, config_path) =
         authorization_code_config(&server.uri(), &format!("oauth_redirect_port = {port}"));
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "sdk:client_secret", "stale");
+    common::write_stored_credential(
+        &config_path,
+        &keychain_store,
+        "sdk",
+        "client_secret",
+        "stale",
+    );
 
     let assert = login_command(&config_path, &keychain_store)
         .args([
@@ -554,7 +578,11 @@ async fn test_auth_login_sdk_oauth_exchanges_pasted_code_without_listener() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(login["status"], "verified");
+    assert_eq!(login["verified_user"], "sdk.user");
     assert_eq!(login["redirect_uri"], "/sdk-oauth.do");
+    // The code page's ACL requires this role; without it the browser shows
+    // an error instead of a code, so the prompt names it up front.
+    assert!(stderr.contains("`sdk_support_admin`"), "{stderr}");
     assert_eq!(login["has_refresh_token"], true);
 
     let authorize = printed_authorization_params(&stderr);
@@ -605,6 +633,7 @@ async fn test_auth_login_sdk_oauth_exchanges_pasted_code_without_listener() {
 async fn test_auth_login_sdk_oauth_uses_configured_scope() {
     let server = MockServer::start().await;
     mount_authorization_code_token(&server, 1).await;
+    mount_oauth_current_user(&server, current_user_response()).await;
     let (_dir, config_path) =
         authorization_code_config(&server.uri(), r#"oauth_scope = "useraccount""#);
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
@@ -625,6 +654,170 @@ async fn test_auth_login_sdk_oauth_uses_configured_scope() {
     assert_eq!(
         printed_authorization_params(&stderr)["scope"],
         "useraccount"
+    );
+}
+
+/// Run `auth login --sdk-oauth` with a pasted code against `server`.
+fn sdk_oauth_login(
+    config_path: &std::path::Path,
+    keychain_store: &std::path::Path,
+    extra_args: &[&str],
+) -> assert_cmd::assert::Assert {
+    login_command(config_path, keychain_store)
+        .args([
+            "auth",
+            "login",
+            "--sdk-oauth",
+            "--no-browser",
+            "--code-stdin",
+        ])
+        .args(extra_args)
+        .write_stdin("pasted-code")
+        .assert()
+}
+
+/// The error object from the JSON line that follows the login prompts on stderr.
+fn stderr_error(output: &std::process::Output) -> serde_json::Value {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("{\"error\""))
+        .unwrap_or_else(|| panic!("error JSON on stderr: {stderr}"));
+    serde_json::from_str::<serde_json::Value>(line).unwrap()["error"].clone()
+}
+
+async fn mount_token_failure(server: &MockServer, status: u16, body: serde_json::Value) {
+    Mock::given(method("POST"))
+        .and(path("/oauth_token.do"))
+        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn test_auth_login_sdk_oauth_rejected_code_says_to_paste_a_new_one() {
+    let server = MockServer::start().await;
+    mount_token_failure(
+        &server,
+        400,
+        serde_json::json!({"error": "invalid_grant", "error_description": "code expired"}),
+    )
+    .await;
+    let (_dir, config_path) = authorization_code_config(&server.uri(), "");
+    let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
+
+    let assert = sdk_oauth_login(&config_path, &keychain_store, &[]).failure();
+    let error = stderr_error(assert.get_output());
+
+    assert_eq!(
+        error["message"],
+        "OAuth2 token request failed: invalid_grant"
+    );
+    let detail = error["detail"].as_str().unwrap();
+    assert!(detail.contains("paste only the new code"), "{detail}");
+    assert!(
+        detail.contains("auth login --profile sdk --sdk-oauth"),
+        "{detail}"
+    );
+    assert!(
+        common::read_test_keychain_entry(&keychain_store, "snow-cli", "sdk:oauth_token").is_none()
+    );
+}
+
+#[tokio::test]
+async fn test_auth_login_sdk_oauth_refused_token_points_to_missing_roles() {
+    let server = MockServer::start().await;
+    // What ServiceNow returns when it will not issue a token for the user.
+    mount_token_failure(
+        &server,
+        401,
+        serde_json::json!({"error": "server_error", "error_description": "access_denied"}),
+    )
+    .await;
+    let (_dir, config_path) = authorization_code_config(&server.uri(), "");
+    let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
+
+    let assert = sdk_oauth_login(&config_path, &keychain_store, &[]).failure();
+    let error = stderr_error(assert.get_output());
+
+    assert_eq!(error["code"], "UNAUTHORIZED");
+    let detail = error["detail"].as_str().unwrap();
+    assert!(detail.contains("lacks a role"), "{detail}");
+}
+
+#[tokio::test]
+async fn test_auth_login_sdk_oauth_unknown_client_names_the_sdk_client_id() {
+    let server = MockServer::start().await;
+    mount_token_failure(&server, 401, serde_json::json!({"error": "invalid_client"})).await;
+    let (_dir, config_path) = authorization_code_config(&server.uri(), "");
+    let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
+
+    let assert = sdk_oauth_login(&config_path, &keychain_store, &[]).failure();
+    let detail = stderr_error(assert.get_output())["detail"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    assert!(
+        detail.contains(snow_cli::auth::oauth2::SDK_OAUTH_CLIENT_ID),
+        "{detail}"
+    );
+    assert!(detail.contains("Application Registry"), "{detail}");
+}
+
+#[tokio::test]
+async fn test_auth_login_sdk_oauth_without_rest_access_keeps_token_and_explains_roles() {
+    let server = MockServer::start().await;
+    mount_authorization_code_token(&server, 1).await;
+    mount_oauth_current_user(
+        &server,
+        ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "error": {"message": "User Not Authorized", "detail": "Not permitted"},
+            "status": "failure"
+        })),
+    )
+    .await;
+    let (_dir, config_path) = authorization_code_config(&server.uri(), "");
+    let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
+
+    let assert = sdk_oauth_login(&config_path, &keychain_store, &[]).failure();
+    let output = assert.get_output();
+    let login = stdout_json(output);
+    let error = stderr_error(output);
+
+    assert_eq!(login["status"], "stored");
+    assert_eq!(login["verified"], false);
+    assert_eq!(error["status"], 403);
+    let detail = error["detail"].as_str().unwrap();
+    assert!(detail.contains("role is probably missing"), "{detail}");
+    assert!(
+        detail.contains("auth status --verify --profile sdk"),
+        "{detail}"
+    );
+    // Kept so the user only re-checks once an admin has fixed the roles.
+    assert!(
+        common::read_stored_credential(&config_path, &keychain_store, "sdk", "oauth_token")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn test_auth_login_sdk_oauth_no_verify_skips_the_identity_request() {
+    let server = MockServer::start().await;
+    mount_authorization_code_token(&server, 1).await;
+    let (_dir, config_path) = authorization_code_config(&server.uri(), "");
+    let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
+
+    let assert = sdk_oauth_login(&config_path, &keychain_store, &["--no-verify"]).success();
+
+    assert_eq!(stdout_json(assert.get_output())["status"], "stored");
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.url.path() != "/api/now/table/sys_user")
     );
 }
 
@@ -659,7 +852,13 @@ async fn test_auth_login_sdk_oauth_without_terminal_requires_code_stdin() {
     mount_authorization_code_token(&server, 0).await;
     let (_dir, config_path) = authorization_code_config(&server.uri(), "");
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "sdk:client_secret", "kept");
+    common::write_stored_credential(
+        &config_path,
+        &keychain_store,
+        "sdk",
+        "client_secret",
+        "kept",
+    );
 
     login_command(&config_path, &keychain_store)
         .args(["auth", "login", "--sdk-oauth", "--no-browser"])
@@ -668,9 +867,9 @@ async fn test_auth_login_sdk_oauth_without_terminal_requires_code_stdin() {
         .stderr(predicate::str::contains("--code-stdin"))
         .stderr(predicate::str::contains("oauth_auth.do").not());
 
-    // Fails before any keychain change.
+    // Fails before any credential change.
     assert_eq!(
-        common::read_test_keychain_entry(&keychain_store, "snow-cli", "sdk:client_secret")
+        common::read_stored_credential(&config_path, &keychain_store, "sdk", "client_secret")
             .as_deref(),
         Some("kept")
     );
@@ -735,6 +934,7 @@ async fn test_auth_login_authorization_code_default_uses_loopback_callback() {
 
     let server = MockServer::start().await;
     mount_authorization_code_token(&server, 1).await;
+    mount_oauth_current_user(&server, current_user_response()).await;
     // Port 0 lets the OS pick a free port; the printed redirect URI reports it.
     let (_dir, config_path) = authorization_code_config(&server.uri(), "oauth_redirect_port = 0");
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
@@ -812,6 +1012,7 @@ async fn test_auth_login_authorization_code_default_uses_loopback_callback() {
 
     assert!(child.status.success());
     let login = stdout_json(&child);
+    assert_eq!(login["status"], "verified");
     assert_eq!(login["redirect_uri"], redirect_uri);
     let token = token_request_params(&server).await;
     assert_eq!(token["code"], "loopback-code");

@@ -489,7 +489,7 @@ username = "admin"
     );
     let (_dir, config_path) = common::create_temp_config(&config);
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "secret");
+    common::write_stored_credential(&config_path, &keychain_store, "dev", "password", "secret");
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
@@ -1346,7 +1346,13 @@ username = "olduser"
 "#,
     );
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "old-secret");
+    common::write_stored_credential(
+        &config_path,
+        &keychain_store,
+        "dev",
+        "password",
+        "old-secret",
+    );
     let now_sdk_blob = json!({
         "dev": {
             "alias": "dev",
@@ -1511,7 +1517,7 @@ username = "admin"
 "#,
     );
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "secret");
+    common::write_stored_credential(&config_path, &keychain_store, "dev", "password", "secret");
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
@@ -1715,10 +1721,11 @@ oauth_grant_type = "client_credentials"
     );
     let (_dir, config_path) = common::create_temp_config(&config);
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(
+    common::write_stored_credential(
+        &config_path,
         &keychain_store,
-        "snow-cli",
-        "default:client_secret",
+        "default",
+        "client_secret",
         "super-secret-client-secret",
     );
 
@@ -2078,7 +2085,7 @@ username = "admin"
 "#,
     );
     let (_keychain_dir, keychain_store) = common::create_temp_keychain_store();
-    common::write_test_keychain_entry(&keychain_store, "snow-cli", "dev:password", "secret");
+    common::write_stored_credential(&config_path, &keychain_store, "dev", "password", "secret");
     let token = |extra: &[&str]| {
         let mut cmd = cargo_bin_cmd!("snow-cli");
         cmd.env("SNOW_CLI_CONFIG", &config_path)

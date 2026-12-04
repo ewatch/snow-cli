@@ -127,7 +127,7 @@ guides under `references/`:
 - `domain-separation.md` — `domain` discovery, `sys_domain`, `sys_overrides`, visibility checks
 - `imports-and-integrations.md` — Import Sets, Transform Maps, REST/SOAP messages, MID Servers, IntegrationHub
 - `notifications.md` — `sysevent_email_action`, `sys_email`, email templates, scripts, and inbound actions
-- `oauth-setup.md` — OAuth 2.0 user login setup: OOB ServiceNow SDK (`--sdk-oauth`) and custom OAuth app with localhost callback
+- `oauth-setup.md` — OAuth 2.0 user login setup: ServiceNow SDK (`--sdk-oauth`, recommended) and its errors, custom OAuth app with localhost callback, credential storage and custom `SNOW_CLI_CONFIG`
 - `scopes-and-updates.md` — `scope` inspection, `sys_update_set`, `sys_update_xml`, `sys_metadata`
 - `servicenow-docs-lookup.md` — targeted lookup workflow for local ServiceNow documentation repos
 - `ui-and-portal.md` — Service Portal (`sp_*`), UI Actions, UI Pages/Macros, Workspace/UI Builder (`sys_ux_*`)
