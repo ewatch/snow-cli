@@ -7,6 +7,12 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-04
+
+### Security
+
+- **A custom `SNOW_CLI_CONFIG` no longer reads or deletes another config's pre-0.12 keychain logins.** Legacy per-profile keychain entries are named only by profile (`dev:password`), not by config directory. In `keyring` mode every config fell back to them, so a profile named `dev` in a custom config could send the default config's `dev` password to a different instance, and logging out or removing it there erased the default config's login. The fallback and the cleanup now apply only to `~/.servicenow`. A custom config copies legacy entries only through an explicit `profile storage migrate`, which refuses `--delete-legacy` there; a missing login in a custom config names that command. **Action:** if a custom config's logins came from snow-cli before 0.12.0 and now report missing, run `snow-cli profile storage migrate` with that config.
+
 ### Fixed
 
 - **Windows: stored credentials became unreadable after the first login (0.12.0–0.13.0).** In the default `keyring` mode, the vault master key was written to Windows Credential Manager as UTF-16 text but read back as UTF-8, so every command after the one that created the key failed with `CREDENTIALS_UNREADABLE: Stored master key in OS keychain ... is invalid`. The key is now decoded in either form, so existing vaults and their stored credentials work again without logging in anew. If you moved `credentials.enc` aside as a workaround, you can move it back (and remove `credential_store = "file"` from `config.toml` if you switched modes). The now-sdk credential key, which now-sdk 4.14.2+ stores the same way, is decoded the same way.
