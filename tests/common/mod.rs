@@ -225,6 +225,11 @@ pub fn write_stored_credential(
         serde_json::json!({"version": 1, "entries": {}})
     };
     payload["entries"][format!("{profile}:{credential_type}")] = Value::String(value.into());
+    let config: toml::Value =
+        toml::from_str(&std::fs::read_to_string(config_path).unwrap()).unwrap();
+    let instance = config["profiles"][profile]["instance"].as_str().unwrap();
+    payload["entries"][format!("{profile}:{credential_type}:origin")] =
+        Value::String(instance.into());
 
     let mut iv = [0u8; 12];
     rng.fill(&mut iv).unwrap();
@@ -250,4 +255,25 @@ pub fn write_stored_credential(
 )]
 pub fn now_sdk_credentials_dir(keychain_store: &std::path::Path) -> PathBuf {
     keychain_store.with_file_name("now-sdk")
+}
+
+/// Origin of the instance in the config at `config_path`, for
+/// `SNOW_CLI_INSTANCE`: environment credentials are only sent to it.
+#[allow(
+    dead_code,
+    reason = "shared helpers are compiled separately by each integration test crate"
+)]
+pub fn config_instance(config_path: impl AsRef<std::path::Path>) -> String {
+    let content = std::fs::read_to_string(config_path).unwrap();
+    let config: toml::Value = toml::from_str(&content).unwrap();
+    let profiles = config["profiles"].as_table().unwrap();
+    config
+        .get("default_profile")
+        .and_then(toml::Value::as_str)
+        .and_then(|name| profiles.get(name))
+        .or_else(|| profiles.values().next())
+        .unwrap()["instance"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }

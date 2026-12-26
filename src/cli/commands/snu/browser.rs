@@ -14,14 +14,29 @@ pub(super) fn save_screenshot_response(
         .get("fileName")
         .and_then(Value::as_str)
         .unwrap_or("screenshot.png");
-    let path = out_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(file_name));
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(image_data)
         .context("failed to decode SN-Utils screenshot imageData")?;
-    std::fs::write(&path, bytes)
-        .with_context(|| format!("failed to write screenshot: {}", path.display()))?;
+    let path = match out_path {
+        Some(path) => {
+            std::fs::write(path, bytes)
+                .with_context(|| format!("failed to write screenshot: {path}"))?;
+            PathBuf::from(path)
+        }
+        // The helper chose this name, so keep it in the current directory and
+        // never replace an existing file.
+        None => {
+            use std::io::Write as _;
+            let path = PathBuf::from(
+                crate::cli::io::safe_default_file_name(file_name)
+                    .unwrap_or_else(|| "screenshot.png".to_string()),
+            );
+            crate::cli::io::create_new_output_file(&path)?
+                .write_all(&bytes)
+                .with_context(|| format!("failed to write screenshot: {}", path.display()))?;
+            path
+        }
+    };
 
     Ok(json!({
         "saved": true,

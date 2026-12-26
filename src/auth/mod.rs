@@ -211,6 +211,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         }
     }
 

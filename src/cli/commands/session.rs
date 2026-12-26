@@ -43,7 +43,11 @@ pub async fn handle(
                 read_secret_stdin("password")?
             } else {
                 Secret::new(
-                    credentials::get_credential(profile, "password")?.ok_or_else(|| {
+                    credentials::get_credential(
+                        &credentials::CredentialTarget::new(profile, source),
+                        "password",
+                    )?
+                    .ok_or_else(|| {
                         anyhow::anyhow!("No stored password; use --password-stdin or auth login")
                     })?,
                 )
@@ -216,11 +220,7 @@ fn persist(
     )?;
     config.profiles.insert(name.to_string(), profile);
     if let Err(error) = config.save() {
-        credentials::restore_stored_credential(
-            name,
-            native_session::CREDENTIAL_TYPE,
-            previous.as_deref(),
-        )?;
+        credentials::restore_stored_credential(name, native_session::CREDENTIAL_TYPE, previous)?;
         return Err(error);
     }
     Ok(())

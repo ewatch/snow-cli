@@ -47,6 +47,7 @@ async fn test_import_set_csv_is_rejected_before_post() {
         for row_flag in [None, Some("--allow-row-errors"), Some("--fail-on-error")] {
             let mut cmd = cargo_bin_cmd!("snow-cli");
             cmd.env("SNOW_CLI_CONFIG", &config_path)
+                .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
                 .env("SNOW_CLI_API_TOKEN", "test-api-token")
                 .env_remove("SNOW_CLI_OUTPUT")
                 .args(["--instance", &server.uri()]);
@@ -99,7 +100,8 @@ async fn test_import_set_explicit_json_overrides_csv_defaults() {
         instance = server.uri()
     ));
     let assertion = cargo_bin_cmd!("snow-cli")
-        .env("SNOW_CLI_CONFIG", config_path)
+        .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .env("SNOW_CLI_OUTPUT", "csv")
         .args([
@@ -145,6 +147,7 @@ async fn test_import_set_load_with_data_flag() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -183,6 +186,7 @@ async fn test_import_set_load_from_stdin() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -225,7 +229,7 @@ async fn test_import_set_load_summarizes_mixed_statuses() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
-        .env("SNOW_CLI_API_TOKEN", "test-api-token")
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path)).env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
             &server.uri(),
@@ -261,6 +265,7 @@ async fn test_import_set_load_with_errors_fails_by_default() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -295,6 +300,7 @@ async fn test_import_set_load_fail_on_error_returns_failure() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -331,6 +337,7 @@ async fn row_error_opt_out_warns_and_error_messages_without_status_fail() {
     for allow in [false, true] {
         let mut cmd = cargo_bin_cmd!("snow-cli");
         cmd.env("SNOW_CLI_CONFIG", &config)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .args([
                 "--instance",

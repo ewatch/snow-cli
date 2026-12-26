@@ -57,6 +57,7 @@ fn run(
     };
     command
         .env("SNOW_CLI_CONFIG", config)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(config))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .env_remove("SNOW_CLI_OUTPUT")
         .arg("--instance")

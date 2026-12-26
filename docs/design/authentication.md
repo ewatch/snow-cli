@@ -126,7 +126,7 @@ pub trait Authenticator: Send + Sync {
 - No refresh capability (user must manually rotate tokens).
 
 ### Browser Session
-- Reads a full `Cookie` header value from `SNOW_SESSION_COOKIE` or a one-shot login flag.
+- Reads a full `Cookie` header value from `SNOW_SESSION_COOKIE` or a one-shot login flag; `SNOW_CLI_INSTANCE` must name the instance it belongs to.
 - Constructs a `Cookie: ...` header for requests.
 - Does not store the session cookie in config or keychain.
 - Intended as the practical SSO/SAML workaround when users already have an authenticated browser session.

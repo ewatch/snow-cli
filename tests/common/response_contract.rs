@@ -16,6 +16,7 @@ pub fn command(binary: &str, config: &Path, instance: &str, format: &str) -> Com
     };
     cmd.timeout(Duration::from_secs(10))
         .env("SNOW_CLI_CONFIG", config)
+        .env("SNOW_CLI_INSTANCE", instance)
         .env("SNOW_CLI_API_TOKEN", TOKEN)
         .env_remove("SNOW_CLI_OUTPUT")
         .env_remove("SNOW_CLI_DEBUG_HTTP_INCLUDE_SENSITIVE")

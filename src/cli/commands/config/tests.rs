@@ -207,7 +207,8 @@ async fn test_config_set_profile_clears_credentials_of_the_edited_config() {
     let mut config = AppConfig::load_from(&config_path).unwrap();
     config.credential_store = Some("file".to_string());
     config.save_to(&config_path).unwrap();
-    credentials::store_credential_at(&config_path, "dev", "password", "old-host-secret").unwrap();
+    let target = credentials::CredentialTarget::new("dev", &config.profiles["dev"]);
+    credentials::store_credential_at(&config_path, &target, "password", "old-host-secret").unwrap();
 
     handle_set_profile(
         &config_path,
