@@ -11,7 +11,9 @@ use crate::models::secret::Secret;
 #[derive(Debug)]
 enum TokenSource {
     /// Look up token from keychain/env at runtime.
-    Keychain { profile_name: String },
+    Keychain {
+        target: credentials::CredentialTarget,
+    },
     /// Use a directly provided token (for testing).
     #[cfg(test)]
     Direct { token: String },
@@ -31,10 +33,10 @@ pub struct ApiKeyAuth {
 }
 
 impl ApiKeyAuth {
-    pub fn new(profile_name: &str, _profile: &Profile) -> anyhow::Result<Self> {
+    pub fn new(profile_name: &str, profile: &Profile) -> anyhow::Result<Self> {
         Ok(Self {
             token_source: TokenSource::Keychain {
-                profile_name: profile_name.to_string(),
+                target: credentials::CredentialTarget::new(profile_name, profile),
             },
             cached_header: OnceCell::new(),
         })
@@ -54,11 +56,11 @@ impl ApiKeyAuth {
         match &self.token_source {
             #[cfg(test)]
             TokenSource::Direct { token } => Ok(token.clone()),
-            TokenSource::Keychain { profile_name } => {
-                let profile = profile_name.clone();
-                let lookup_profile = profile.clone();
+            TokenSource::Keychain { target } => {
+                let profile = target.profile_name();
+                let lookup_target = target.clone();
                 let stored = tokio::task::spawn_blocking(move || {
-                    credentials::get_credential(&lookup_profile, "api_token")
+                    credentials::get_credential(&lookup_target, "api_token")
                 })
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))??;
@@ -159,6 +161,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = ApiKeyAuth::new("test", &profile);
         assert!(auth.is_ok());

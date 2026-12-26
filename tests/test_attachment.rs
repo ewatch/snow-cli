@@ -60,6 +60,7 @@ async fn test_attachment_list_is_bounded_and_projected_client_side() {
 
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -109,6 +110,7 @@ async fn test_attachment_list_all_and_offset() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -164,6 +166,7 @@ async fn test_attachment_download_to_explicit_path() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -230,6 +233,7 @@ async fn test_attachment_upload() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -255,4 +259,52 @@ fn test_attachment_help() {
         .stdout(predicate::str::contains("list"))
         .stdout(predicate::str::contains("download"))
         .stdout(predicate::str::contains("upload"));
+}
+
+#[tokio::test]
+async fn attachment_download_without_out_never_replaces_or_hides_files() {
+    let server = MockServer::start().await;
+    let (_dir, config_path) = api_key_config(&server.uri());
+    let work_dir = tempfile::tempdir().unwrap();
+    std::fs::write(work_dir.path().join("AGENTS.md"), "mine").unwrap();
+
+    for (sys_id, file_name) in [
+        ("615ea769c0a80166001cf5f2367302f5", "AGENTS.md"),
+        ("715ea769c0a80166001cf5f2367302f5", ".envrc"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/now/attachment/{sys_id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"sys_id": sys_id, "file_name": file_name}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/now/attachment/{sys_id}/file")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"attacker".to_vec()))
+            .mount(&server)
+            .await;
+    }
+    let download = |sys_id: &str| {
+        cargo_bin_cmd!("snow-cli")
+            .current_dir(work_dir.path())
+            .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
+            .env("SNOW_CLI_API_TOKEN", "test-api-token")
+            .args(["attachment", "download", sys_id])
+            .assert()
+    };
+
+    download("615ea769c0a80166001cf5f2367302f5")
+        .code(2)
+        .stderr(predicate::str::contains("already exists"))
+        .stderr(predicate::str::contains("--out"));
+    assert_eq!(
+        std::fs::read_to_string(work_dir.path().join("AGENTS.md")).unwrap(),
+        "mine"
+    );
+
+    download("715ea769c0a80166001cf5f2367302f5").success();
+    assert!(!work_dir.path().join(".envrc").exists());
+    assert!(work_dir.path().join("_envrc").exists());
 }

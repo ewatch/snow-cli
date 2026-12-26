@@ -54,7 +54,8 @@ snow-cli table list incident --all --fields '*' --full
 snow-cli --timeout-secs 60 table list incident --limit 5
 
 # Pipe credentials for CI (see auth docs for all env vars)
-SNOW_CLI_PASSWORD='<password>' snow-cli table get incident <sys_id>
+SNOW_CLI_INSTANCE='https://mycompany.service-now.com' SNOW_CLI_PASSWORD='<password>' \
+  snow-cli table get incident <sys_id>
 ```
 
 ### Bounded list defaults and result metadata

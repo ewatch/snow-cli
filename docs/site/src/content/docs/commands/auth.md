@@ -118,7 +118,7 @@ See [OAuth authorization code with PKCE](/oauth-authorization-code-pkce/).
 
 ### Browser session
 
-For `browser-session` profiles, provide the full authenticated `Cookie` header value via the `SNOW_SESSION_COOKIE` environment variable or the `--session-cookie` / `--session-cookie-stdin` flags. The cookie is not stored; export it as `SNOW_SESSION_COOKIE` for future requests.
+For `browser-session` profiles, provide the full authenticated `Cookie` header value via the `SNOW_SESSION_COOKIE` environment variable or the `--session-cookie` / `--session-cookie-stdin` flags. The cookie is not stored; export it as `SNOW_SESSION_COOKIE`, together with `SNOW_CLI_INSTANCE` naming the instance it belongs to, for future requests.
 
 ## `auth status`
 

@@ -22,6 +22,7 @@ async fn zero_domain_limit_is_validation_error_without_requests() {
     ] {
         let result = cargo_bin_cmd!("snow-cli")
             .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
             .env("SNOW_CLI_API_TOKEN", "test-token")
             .args(["--instance", &server.uri()])
             .args(args)
@@ -99,6 +100,7 @@ async fn domain_filter_constrains_nq_and_is_available_read_only() {
         };
         command
             .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
             .env("SNOW_CLI_API_TOKEN", "token")
             .args([
                 "--instance",
@@ -129,6 +131,7 @@ async fn unverifiable_domain_field_refuses_target_read() {
     let (_dir, config_path) = config(&server.uri());
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args([
             "--instance",
@@ -165,6 +168,7 @@ async fn query_no_domain_is_sent_on_every_page() {
     let (_dir, config_path) = config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args([
             "--instance",
@@ -207,6 +211,7 @@ async fn get_bypass_is_opt_in_and_preserves_server_denial() {
     for bypass in [false, true] {
         let mut cmd = cargo_bin_cmd!("snow-cli-ro");
         cmd.env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
             .env("SNOW_CLI_API_TOKEN", "token")
             .args([
                 "--instance",
@@ -240,6 +245,7 @@ async fn status_keeps_missing_activation_and_session_unknown() {
     let (_dir, config_path) = config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args(["--instance", &server.uri(), "domain", "status"])
         .assert()
@@ -255,6 +261,7 @@ async fn table_diagnostic_reports_inherited_field_definition() {
     let (_dir, config_path) = config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args(["--instance", &server.uri(), "domain", "table", "incident"])
         .assert()
@@ -283,6 +290,7 @@ async fn stats_domain_filter_does_not_send_table_api_bypass() {
     let (_dir, config_path) = config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args([
             "--instance",
@@ -343,6 +351,7 @@ async fn inspect_reads_contains_and_visibility_without_claiming_effective_access
     let (_dir, config_path) = config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args([
             "--instance",
@@ -387,6 +396,7 @@ fn domain_cmd(
         _ => cargo_bin_cmd!("snow-cli"),
     };
     cmd.env("SNOW_CLI_CONFIG", config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(config_path))
         .env("SNOW_CLI_API_TOKEN", "token")
         .args(["--instance", &server.uri()]);
     cmd

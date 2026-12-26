@@ -40,6 +40,7 @@ async fn script_output_does_not_echo_transport_credentials() {
         for format in ["json", "jsonl", "toon", "auto", "text", "csv"] {
             let assertion = cargo_bin_cmd!("snow-cli")
                 .env("SNOW_CLI_CONFIG", &config)
+                .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
                 .env("SNOW_CLI_API_TOKEN", "api-private")
                 .args([
                     "--instance",
@@ -106,6 +107,7 @@ async fn script_execution_log_is_structured_and_text_is_preserved() {
     for format in ["json", "jsonl", "toon", "auto", "text", "csv"] {
         let assertion = cargo_bin_cmd!("snow-cli")
             .env("SNOW_CLI_CONFIG", &config)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .args([
                 "--instance",

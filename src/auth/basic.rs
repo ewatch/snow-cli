@@ -11,7 +11,9 @@ use crate::models::secret::Secret;
 #[derive(Debug)]
 enum CredentialSource {
     /// Look up password from keychain/env at runtime.
-    Keychain { profile_name: String },
+    Keychain {
+        target: credentials::CredentialTarget,
+    },
     /// Use a directly provided password (for testing).
     #[cfg(test)]
     Direct { password: Secret<String> },
@@ -39,7 +41,7 @@ impl BasicAuth {
         Ok(Self {
             username,
             credential_source: CredentialSource::Keychain {
-                profile_name: profile_name.to_string(),
+                target: credentials::CredentialTarget::new(profile_name, profile),
             },
             cached_header: OnceCell::new(),
         })
@@ -62,11 +64,11 @@ impl BasicAuth {
         match &self.credential_source {
             #[cfg(test)]
             CredentialSource::Direct { password } => Ok(password.expose_secret().clone()),
-            CredentialSource::Keychain { profile_name } => {
-                let profile = profile_name.clone();
-                let lookup_profile = profile.clone();
+            CredentialSource::Keychain { target } => {
+                let profile = target.profile_name();
+                let lookup_target = target.clone();
                 let stored = tokio::task::spawn_blocking(move || {
-                    credentials::get_credential(&lookup_profile, "password")
+                    credentials::get_credential(&lookup_target, "password")
                 })
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))??;
@@ -199,6 +201,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let result = BasicAuth::new("test", &profile);
         assert!(result.is_err());
@@ -220,6 +223,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let result = BasicAuth::new("test", &profile);
         assert!(result.is_ok());

@@ -25,7 +25,9 @@ use std::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::credentials::{ALL_CREDENTIAL_TYPES, SERVICE_NAME};
+use crate::config::credentials::{
+    self, ALL_CREDENTIAL_TYPES, SERVICE_NAME, StoredCredential, origin_entry_key,
+};
 use crate::config::encrypted_store::{self, EnvelopeError, FORMAT_VERSION, FileKey};
 use crate::config::error::ConfigError;
 use crate::config::keychain;
@@ -629,9 +631,37 @@ fn save_payload(key: &FileKey, payload: &VaultPayload, path: &Path) -> anyhow::R
 /// Outcome of reading a credential from the encrypted vault.
 pub enum VaultLookup {
     /// Entry was present in `credentials.enc`.
-    Found(String),
+    Found(StoredCredential),
     /// Entry was absent from `credentials.enc`.
     Missing,
+}
+
+impl VaultPayload {
+    fn credential(&self, key: &str) -> Option<StoredCredential> {
+        self.entries.get(key).map(|secret| StoredCredential {
+            secret: secret.clone(),
+            origin: self
+                .entries
+                .get(&origin_entry_key(key))
+                .map(|origin| origin.expose_secret().clone()),
+        })
+    }
+
+    /// Insert a credential together with its origin, so a new secret can never
+    /// inherit the binding of the one it replaces.
+    fn insert_credential(&mut self, key: &str, credential: StoredCredential) {
+        let origin_key = origin_entry_key(key);
+        match credential.origin {
+            Some(origin) => self.entries.insert(origin_key, Secret::new(origin)),
+            None => self.entries.remove(&origin_key),
+        };
+        self.entries.insert(key.to_string(), credential.secret);
+    }
+
+    fn remove_credential(&mut self, key: &str) -> bool {
+        let origin_removed = self.entries.remove(&origin_entry_key(key)).is_some();
+        self.entries.remove(key).is_some() || origin_removed
+    }
 }
 
 /// Look up `key` (formatted `<profile>:<credential_type>`) in the vault.
@@ -643,10 +673,9 @@ pub fn get_entry(
     let Some(payload) = load_vault_for_read(mode, config_dir)? else {
         return Ok(VaultLookup::Missing);
     };
-    match payload.entries.get(key) {
-        Some(secret) => Ok(VaultLookup::Found(secret.expose_secret().clone())),
-        None => Ok(VaultLookup::Missing),
-    }
+    Ok(payload
+        .credential(key)
+        .map_or(VaultLookup::Missing, VaultLookup::Found))
 }
 
 /// Insert or update `key` in the encrypted vault under an exclusive file lock.
@@ -654,13 +683,11 @@ pub fn set_entry(
     mode: CredentialStoreMode,
     config_dir: &Path,
     key: &str,
-    value: &str,
+    credential: StoredCredential,
 ) -> anyhow::Result<()> {
     let _lock = acquire_vault_lock(config_dir)?;
     let (file_key, mut payload, path) = load_or_create_for_write(mode, config_dir)?;
-    payload
-        .entries
-        .insert(key.to_string(), Secret::new(value.to_string()));
+    payload.insert_credential(key, credential);
     save_payload(&file_key, &payload, &path)
 }
 
@@ -681,7 +708,7 @@ pub fn delete_entries(
     let (file_key, mut payload, path) = load_or_create_for_write(mode, config_dir)?;
     let mut changed = false;
     for key in keys {
-        if payload.entries.remove(key).is_some() {
+        if payload.remove_credential(key) {
             changed = true;
         }
     }
@@ -759,13 +786,13 @@ pub(crate) fn owns_legacy_entries(config_dir: &Path) -> bool {
 }
 
 /// Read the legacy per-profile keychain entries of every configured profile.
-fn read_legacy_entries(config: &AppConfig) -> anyhow::Result<Vec<(String, Secret<String>)>> {
+fn read_legacy_entries(config: &AppConfig) -> anyhow::Result<Vec<(String, StoredCredential)>> {
     let mut entries = Vec::new();
     for profile_name in config.profiles.keys() {
         for cred_type in ALL_CREDENTIAL_TYPES {
             let entry_key = format!("{profile_name}:{cred_type}");
-            if let Some(secret) = keychain::get_password(SERVICE_NAME, &entry_key)? {
-                entries.push((entry_key, Secret::new(secret)));
+            if let Some(credential) = credentials::read_legacy_entry(&entry_key)? {
+                entries.push((entry_key, credential));
             }
         }
     }
@@ -938,9 +965,14 @@ pub fn switch_mode(
             // Export all vault entries back to legacy per-profile keychain items
             // so existing logins remain usable after switching away from the vault.
             if let Some(payload) = decrypted_payload.as_ref() {
-                for (entry_key, secret) in &payload.entries {
-                    keychain::set_password(SERVICE_NAME, entry_key, secret.expose_secret())?;
-                    exported_to_legacy.push(entry_key.clone());
+                for entry_key in payload.entries.keys() {
+                    if credentials::is_origin_entry_key(entry_key) {
+                        continue;
+                    }
+                    if let Some(credential) = payload.credential(entry_key) {
+                        credentials::write_legacy_entry(entry_key, &credential)?;
+                        exported_to_legacy.push(entry_key.clone());
+                    }
                 }
             }
             if vault_bytes.is_some() && !keep_old_key {
@@ -955,11 +987,9 @@ pub fn switch_mode(
     if !legacy_entries.is_empty()
         && let Some((key, mut payload)) = target_vault
     {
-        for (entry_key, secret) in legacy_entries {
-            if let std::collections::btree_map::Entry::Vacant(slot) =
-                payload.entries.entry(entry_key.clone())
-            {
-                slot.insert(secret);
+        for (entry_key, credential) in legacy_entries {
+            if !payload.entries.contains_key(&entry_key) {
+                payload.insert_credential(&entry_key, credential);
                 carried_from_legacy.push(entry_key);
             }
         }
@@ -1076,12 +1106,12 @@ pub fn migrate_legacy_keychain(
     let mut skipped = Vec::new();
     let mut legacy_keys_to_delete = Vec::new();
 
-    for (entry_key, secret) in legacy_entries {
+    for (entry_key, credential) in legacy_entries {
         if payload.entries.contains_key(&entry_key) && !overwrite {
             skipped.push(entry_key);
             continue;
         }
-        payload.entries.insert(entry_key.clone(), secret);
+        payload.insert_credential(&entry_key, credential);
         migrated.push(entry_key.clone());
         if delete_legacy {
             legacy_keys_to_delete.push(entry_key);
@@ -1097,7 +1127,7 @@ pub fn migrate_legacy_keychain(
 
     let mut deleted_legacy = Vec::new();
     for entry_key in legacy_keys_to_delete {
-        keychain::delete_password(SERVICE_NAME, &entry_key)?;
+        credentials::delete_legacy_entry(&entry_key)?;
         deleted_legacy.push(entry_key);
     }
 
@@ -1114,6 +1144,19 @@ pub fn migrate_legacy_keychain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_entry(
+        mode: CredentialStoreMode,
+        config_dir: &Path,
+        key: &str,
+        value: &str,
+    ) -> anyhow::Result<()> {
+        let credential = StoredCredential {
+            secret: Secret::new(value.to_string()),
+            origin: None,
+        };
+        super::set_entry(mode, config_dir, key, credential)
+    }
 
     #[test]
     fn parse_modes_accepts_expected_values_and_rejects_unknown() {
@@ -1204,7 +1247,7 @@ mod tests {
 
         clear_key_cache();
         match get_entry(CredentialStoreMode::File, dir.path(), "dev:password").unwrap() {
-            VaultLookup::Found(value) => assert_eq!(value, "hunter2"),
+            VaultLookup::Found(value) => assert_eq!(value.secret.expose_secret(), "hunter2"),
             VaultLookup::Missing => panic!("expected stored password"),
         }
 
@@ -1323,7 +1366,9 @@ mod tests {
             )
             .unwrap()
             {
-                VaultLookup::Found(value) => assert_eq!(value, format!("secret-{idx}")),
+                VaultLookup::Found(value) => {
+                    assert_eq!(value.secret.expose_secret(), &format!("secret-{idx}"))
+                }
                 VaultLookup::Missing => panic!("missing entry for p{idx}"),
             }
         }
@@ -1387,7 +1432,7 @@ mod tests {
             // A new process has no cached key and must decode the stored one.
             clear_key_cache();
             match get_entry(CredentialStoreMode::Keyring, dir.path(), "dev:password").unwrap() {
-                VaultLookup::Found(value) => assert_eq!(value, "round-trip"),
+                VaultLookup::Found(value) => assert_eq!(value.secret.expose_secret(), "round-trip"),
                 VaultLookup::Missing => panic!("expected stored password"),
             }
         });

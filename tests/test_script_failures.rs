@@ -47,7 +47,8 @@ async fn script_failures_exit_nonzero_with_safe_structured_stderr() {
             instance = server.uri()
         ));
         let assertion = cargo_bin_cmd!("snow-cli")
-            .env("SNOW_CLI_CONFIG", config)
+            .env("SNOW_CLI_CONFIG", &config)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .env("SNOW_CLI_DEBUG_HTTP_INCLUDE_SENSITIVE", "1")
             .args([
@@ -108,7 +109,8 @@ async fn printed_error_words_and_json_data_are_not_execution_failures() {
             instance = server.uri()
         ));
         cargo_bin_cmd!("snow-cli")
-            .env("SNOW_CLI_CONFIG", config)
+            .env("SNOW_CLI_CONFIG", &config)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .args([
                 "--instance",

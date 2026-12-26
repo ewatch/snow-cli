@@ -30,14 +30,26 @@
 //! - `SNOW_CLI_CLIENT_SECRET` — OAuth2 client secret
 //! - `SNOW_CLI_OAUTH_TOKEN` — persisted OAuth2 authorization-code token JSON
 //! - `SNOW_SESSION_COOKIE` — browser session cookie
+//!
+//! ## Instance Binding
+//!
+//! A credential is only ever returned for the instance it belongs to, so
+//! pointing a profile at another host cannot redirect it:
+//!
+//! - Stored credentials record their origin in a companion `<entry>:origin`
+//!   entry. Entries saved before origins were recorded stay usable, except for
+//!   profiles with `require_bound_credentials`.
+//! - Environment credentials need `SNOW_CLI_INSTANCE` (or
+//!   `SNOW_CLI_PROFILE_<PROFILE>_INSTANCE`) naming the instance they are for.
 
 use std::path::Path;
 
 use crate::config::encrypted_store::normalized_parent_dir;
 use crate::config::error::ConfigError;
 use crate::config::keychain;
-use crate::config::profile::AppConfig;
+use crate::config::profile::{AppConfig, Profile, validate_instance_url};
 use crate::config::vault::{self, CredentialStoreMode, VaultLookup};
+use crate::models::secret::Secret;
 
 pub(crate) const SERVICE_NAME: &str = "snow-cli";
 pub const ALL_CREDENTIAL_TYPES: &[&str] = &[
@@ -50,6 +62,139 @@ pub const ALL_CREDENTIAL_TYPES: &[&str] = &[
     "session_cookie",
     "native_session",
 ];
+
+/// Names the instance that environment credentials belong to.
+pub const INSTANCE_ENV: &str = "SNOW_CLI_INSTANCE";
+
+/// Error code for a credential that belongs to another instance, or whose
+/// instance is unknown although the profile requires it.
+pub const INSTANCE_MISMATCH_CODE: &str = "CREDENTIAL_INSTANCE_MISMATCH";
+
+/// Error code for an environment credential without a declared instance.
+pub const INSTANCE_REQUIRED_CODE: &str = "CREDENTIAL_INSTANCE_REQUIRED";
+
+/// Suffix of the companion entry recording a credential's origin.
+const ORIGIN_SUFFIX: &str = ":origin";
+
+pub(crate) fn origin_entry_key(entry_key: &str) -> String {
+    format!("{entry_key}{ORIGIN_SUFFIX}")
+}
+
+pub(crate) fn is_origin_entry_key(entry_key: &str) -> bool {
+    entry_key.ends_with(ORIGIN_SUFFIX)
+}
+
+/// The profile a credential is looked up for and the instance it would be sent to.
+#[derive(Debug, Clone)]
+pub struct CredentialTarget {
+    profile: String,
+    instance: String,
+    require_bound: bool,
+}
+
+impl CredentialTarget {
+    pub fn new(profile_name: &str, profile: &Profile) -> Self {
+        Self {
+            profile: profile_name.to_string(),
+            instance: profile.instance.clone(),
+            require_bound: profile.require_bound_credentials,
+        }
+    }
+
+    /// Target for a secret that carries and checks its own instance.
+    pub(crate) fn self_bound(profile_name: &str, instance: &str) -> Self {
+        Self {
+            profile: profile_name.to_string(),
+            instance: instance.to_string(),
+            require_bound: true,
+        }
+    }
+
+    pub fn profile_name(&self) -> &str {
+        &self.profile
+    }
+
+    fn entry_key(&self, credential_type: &str) -> String {
+        format!("{}:{credential_type}", self.profile)
+    }
+
+    fn origin(&self) -> anyhow::Result<String> {
+        instance_origin(&self.instance)
+    }
+
+    /// Refuse a stored credential recorded for another origin, or for none
+    /// when the profile requires bound credentials.
+    fn check_stored(
+        &self,
+        credential_type: &str,
+        credential: &StoredCredential,
+    ) -> anyhow::Result<()> {
+        let target = self.origin()?;
+        let reason = match credential.origin.as_deref() {
+            Some(origin) if origin == target => return Ok(()),
+            Some(origin) => format!("was saved for {origin}"),
+            None if !self.require_bound => return Ok(()),
+            None => "does not record which instance it was saved for".to_string(),
+        };
+        let profile = &self.profile;
+        Err(ConfigError::new(
+            INSTANCE_MISMATCH_CODE,
+            format!(
+                "The stored {credential_type} for profile '{profile}' {reason}, but the profile points at {target}, so it was not sent. Run `snow-cli auth login --profile {profile}` to save credentials for {target}."
+            ),
+        )
+        .into())
+    }
+}
+
+/// A credential as persisted, with the origin it was saved for if recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCredential {
+    pub secret: Secret,
+    pub origin: Option<String>,
+}
+
+fn instance_origin(instance: &str) -> anyhow::Result<String> {
+    let validated = validate_instance_url(instance)?;
+    Ok(url::Url::parse(&validated)?.origin().ascii_serialization())
+}
+
+/// Read a legacy per-profile keychain entry together with its origin.
+pub(crate) fn read_legacy_entry(entry_key: &str) -> anyhow::Result<Option<StoredCredential>> {
+    let Some(secret) = keychain::get_password(SERVICE_NAME, entry_key)? else {
+        return Ok(None);
+    };
+    Ok(Some(StoredCredential {
+        secret: Secret::new(secret),
+        origin: keychain::get_password(SERVICE_NAME, &origin_entry_key(entry_key))?,
+    }))
+}
+
+/// Write a legacy per-profile keychain entry together with its origin.
+///
+/// The keychain has no multi-entry transaction. When the origin changes, the
+/// old secret is deleted first so an interruption can lose a login but never
+/// leave the old secret bound to the new origin.
+pub(crate) fn write_legacy_entry(
+    entry_key: &str,
+    credential: &StoredCredential,
+) -> anyhow::Result<()> {
+    let origin_key = origin_entry_key(entry_key);
+    if keychain::get_password(SERVICE_NAME, &origin_key)? != credential.origin {
+        keychain::delete_password(SERVICE_NAME, entry_key)?;
+        match credential.origin.as_deref() {
+            Some(origin) => keychain::set_password(SERVICE_NAME, &origin_key, origin)?,
+            None => keychain::delete_password(SERVICE_NAME, &origin_key)?,
+        }
+    }
+    keychain::set_password(SERVICE_NAME, entry_key, credential.secret.expose_secret())
+}
+
+/// Delete a legacy per-profile keychain entry, then its origin.
+pub(crate) fn delete_legacy_entry(entry_key: &str) -> anyhow::Result<()> {
+    keychain::delete_password(SERVICE_NAME, entry_key)?;
+    keychain::delete_password(SERVICE_NAME, &origin_entry_key(entry_key))
+}
 
 /// Map credential type to its global environment variable name.
 fn env_var_for(credential_type: &str) -> Option<&'static str> {
@@ -77,7 +222,10 @@ fn env_var_suffix_for(credential_type: &str) -> Option<&'static str> {
 /// Build the profile-scoped environment variable name, e.g.
 /// `SNOW_CLI_PROFILE_PROD_PASSWORD` for profile `prod`.
 pub(crate) fn scoped_env_var_name(profile: &str, credential_type: &str) -> Option<String> {
-    let suffix = env_var_suffix_for(credential_type)?;
+    scoped_env_name(profile, env_var_suffix_for(credential_type)?)
+}
+
+fn scoped_env_name(profile: &str, suffix: &str) -> Option<String> {
     let sanitized: String = profile
         .chars()
         .map(|ch| {
@@ -100,7 +248,54 @@ fn read_non_empty_env(name: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-pub(crate) fn env_fallback(profile: &str, credential_type: &str) -> Option<String> {
+/// Read a credential from the environment.
+///
+/// A credential that is set but not declared for the target's instance is an
+/// error rather than `None`, so the cause is visible.
+pub(crate) fn env_fallback(
+    target: &CredentialTarget,
+    credential_type: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(secret) = read_env_credential(&target.profile, credential_type) else {
+        return Ok(None);
+    };
+    check_env_instance(target, credential_type)?;
+    Ok(Some(secret))
+}
+
+fn check_env_instance(target: &CredentialTarget, credential_type: &str) -> anyhow::Result<()> {
+    let origin = target.origin()?;
+    let scoped = scoped_env_name(&target.profile, "INSTANCE")
+        .and_then(|name| read_non_empty_env(&name).map(|value| (name, value)));
+    let declared = scoped
+        .or_else(|| read_non_empty_env(INSTANCE_ENV).map(|value| (INSTANCE_ENV.into(), value)));
+    let Some((name, value)) = declared else {
+        return Err(ConfigError::new(
+            INSTANCE_REQUIRED_CODE,
+            format!(
+                "The {credential_type} from the environment was not sent because its instance is not declared. Set {INSTANCE_ENV} to the instance it belongs to; profile '{}' points at {origin}.",
+                target.profile
+            ),
+        )
+        .into());
+    };
+    let declared_origin = instance_origin(&value).map_err(|error| {
+        ConfigError::new("INVALID_INSTANCE", format!("{name} is not usable: {error}"))
+    })?;
+    if declared_origin != origin {
+        return Err(ConfigError::new(
+            INSTANCE_MISMATCH_CODE,
+            format!(
+                "The {credential_type} from the environment belongs to {declared_origin} ({name}), but profile '{}' points at {origin}, so it was not sent.",
+                target.profile
+            ),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn read_env_credential(profile: &str, credential_type: &str) -> Option<String> {
     if let Some(scoped_name) = scoped_env_var_name(profile, credential_type)
         && let Some(value) = read_non_empty_env(&scoped_name)
     {
@@ -136,23 +331,38 @@ fn is_unreadable_vault_error(error: &anyhow::Error) -> bool {
 }
 
 /// Store a credential in the active credential store.
-pub fn store_credential(profile: &str, credential_type: &str, value: &str) -> anyhow::Result<()> {
-    store_credential_at(&AppConfig::config_path(), profile, credential_type, value)
+pub fn store_credential(
+    target: &CredentialTarget,
+    credential_type: &str,
+    value: &str,
+) -> anyhow::Result<()> {
+    store_credential_at(&AppConfig::config_path(), target, credential_type, value)
 }
 
 /// [`store_credential`] for the config file at `config_path`.
 pub fn store_credential_at(
     config_path: &Path,
-    profile: &str,
+    target: &CredentialTarget,
     credential_type: &str,
     value: &str,
 ) -> anyhow::Result<()> {
-    let key = format!("{profile}:{credential_type}");
+    let credential = StoredCredential {
+        secret: Secret::new(value.to_string()),
+        origin: Some(target.origin()?),
+    };
+    write_stored_credential(config_path, &target.entry_key(credential_type), credential)
+}
+
+fn write_stored_credential(
+    config_path: &Path,
+    key: &str,
+    credential: StoredCredential,
+) -> anyhow::Result<()> {
     let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
 
     if mode.uses_vault() {
         let config_dir = normalized_parent_dir(config_path);
-        match vault::set_entry(mode, config_dir, &key, value) {
+        match vault::set_entry(mode, config_dir, key, credential) {
             Ok(()) => {
                 tracing::debug!(
                     mode = mode.as_str(),
@@ -171,7 +381,7 @@ pub fn store_credential_at(
             }
         }
     } else {
-        match keychain::set_password(SERVICE_NAME, &key, value) {
+        match write_legacy_entry(key, &credential) {
             Ok(()) => {
                 tracing::debug!(entry = %key, "Stored credential in legacy keychain");
                 Ok(())
@@ -190,30 +400,41 @@ pub fn store_credential_at(
 /// Retrieve a credential from the active credential store, falling back to
 /// legacy per-profile keychain entries (`keyring` mode, default config only)
 /// and environment variables.
-pub fn get_credential(profile: &str, credential_type: &str) -> anyhow::Result<Option<String>> {
-    get_credential_at(&AppConfig::config_path(), profile, credential_type)
+///
+/// A stored credential that does not belong to the target's instance is
+/// skipped; its error is returned unless another source has a matching one.
+pub fn get_credential(
+    target: &CredentialTarget,
+    credential_type: &str,
+) -> anyhow::Result<Option<String>> {
+    get_credential_at(&AppConfig::config_path(), target, credential_type)
 }
 
 /// [`get_credential`] for the config file at `config_path`.
 pub fn get_credential_at(
     config_path: &Path,
-    profile: &str,
+    target: &CredentialTarget,
     credential_type: &str,
 ) -> anyhow::Result<Option<String>> {
-    let key = format!("{profile}:{credential_type}");
+    let key = target.entry_key(credential_type);
     let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
     let mut store_error: Option<anyhow::Error> = None;
 
     if mode.uses_vault() {
         let config_dir = normalized_parent_dir(config_path);
         match vault::get_entry(mode, config_dir, &key) {
-            Ok(VaultLookup::Found(secret)) => {
-                tracing::debug!(
-                    mode = mode.as_str(),
-                    entry = %key,
-                    "Retrieved credential from vault"
-                );
-                return Ok(Some(secret));
+            Ok(VaultLookup::Found(credential)) => {
+                match target.check_stored(credential_type, &credential) {
+                    Ok(()) => {
+                        tracing::debug!(
+                            mode = mode.as_str(),
+                            entry = %key,
+                            "Retrieved credential from vault"
+                        );
+                        return Ok(Some(credential.secret.expose_secret().clone()));
+                    }
+                    Err(error) => store_error = Some(error),
+                }
             }
             Ok(VaultLookup::Missing) => {
                 tracing::debug!(
@@ -237,7 +458,7 @@ pub fn get_credential_at(
         }
 
         if uses_legacy_fallback(mode, config_dir) {
-            match keychain::get_password(SERVICE_NAME, &key) {
+            match read_bound_legacy_entry(target, credential_type, &key) {
                 Ok(Some(password)) => {
                     tracing::debug!(
                         entry = %key,
@@ -259,7 +480,7 @@ pub fn get_credential_at(
             }
         }
     } else {
-        match keychain::get_password(SERVICE_NAME, &key) {
+        match read_bound_legacy_entry(target, credential_type, &key) {
             Ok(Some(password)) => {
                 tracing::debug!(entry = %key, "Retrieved credential from legacy keychain");
                 return Ok(Some(password));
@@ -278,7 +499,7 @@ pub fn get_credential_at(
         }
     }
 
-    if let Some(secret) = env_fallback(profile, credential_type) {
+    if let Some(secret) = env_fallback(target, credential_type)? {
         return Ok(Some(secret));
     }
 
@@ -289,11 +510,24 @@ pub fn get_credential_at(
     Ok(None)
 }
 
-/// Retrieve a credential directly from the backing store without env fallback.
+fn read_bound_legacy_entry(
+    target: &CredentialTarget,
+    credential_type: &str,
+    key: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(credential) = read_legacy_entry(key)? else {
+        return Ok(None);
+    };
+    target.check_stored(credential_type, &credential)?;
+    Ok(Some(credential.secret.expose_secret().clone()))
+}
+
+/// Retrieve a credential directly from the backing store without env fallback
+/// or instance check, for rollback and for secrets that check their own instance.
 pub fn snapshot_stored_credential(
     profile: &str,
     credential_type: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<StoredCredential>> {
     snapshot_stored_credential_at(&AppConfig::config_path(), profile, credential_type)
 }
 
@@ -302,24 +536,24 @@ pub fn snapshot_stored_credential_at(
     config_path: &Path,
     profile: &str,
     credential_type: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<StoredCredential>> {
     let key = format!("{profile}:{credential_type}");
     let mode = vault::resolve_mode_from_config_path(config_path)?.mode;
 
     if mode.uses_vault() {
         let config_dir = normalized_parent_dir(config_path);
         match vault::get_entry(mode, config_dir, &key)? {
-            VaultLookup::Found(secret) => Ok(Some(secret)),
+            VaultLookup::Found(credential) => Ok(Some(credential)),
             VaultLookup::Missing => {
                 if uses_legacy_fallback(mode, config_dir) {
-                    keychain::get_password(SERVICE_NAME, &key)
+                    read_legacy_entry(&key)
                 } else {
                     Ok(None)
                 }
             }
         }
     } else {
-        keychain::get_password(SERVICE_NAME, &key)
+        read_legacy_entry(&key)
     }
 }
 
@@ -327,7 +561,7 @@ pub fn snapshot_stored_credential_at(
 pub fn restore_stored_credential(
     profile: &str,
     credential_type: &str,
-    value: Option<&str>,
+    value: Option<StoredCredential>,
 ) -> anyhow::Result<()> {
     restore_stored_credential_at(&AppConfig::config_path(), profile, credential_type, value)
 }
@@ -337,10 +571,14 @@ pub fn restore_stored_credential_at(
     config_path: &Path,
     profile: &str,
     credential_type: &str,
-    value: Option<&str>,
+    value: Option<StoredCredential>,
 ) -> anyhow::Result<()> {
     match value {
-        Some(secret) => store_credential_at(config_path, profile, credential_type, secret),
+        Some(credential) => write_stored_credential(
+            config_path,
+            &format!("{profile}:{credential_type}"),
+            credential,
+        ),
         None => delete_credentials_at(config_path, profile, &[credential_type]),
     }
 }
@@ -384,7 +622,7 @@ pub fn delete_credentials_at(
 
         if uses_legacy_fallback(mode, config_dir) {
             for key in &keys {
-                if let Err(error) = keychain::delete_password(SERVICE_NAME, key) {
+                if let Err(error) = delete_legacy_entry(key) {
                     // No secure storage on this host: no legacy secret can be
                     // read either, so there is nothing to keep from resurfacing.
                     if keychain::is_unavailable(&error) {
@@ -414,7 +652,7 @@ pub fn delete_credentials_at(
         Ok(())
     } else {
         for key in &keys {
-            match keychain::delete_password(SERVICE_NAME, key) {
+            match delete_legacy_entry(key) {
                 Ok(()) => {
                     tracing::debug!(entry = %key, "Deleted credential from legacy keychain");
                 }
@@ -440,13 +678,16 @@ pub fn delete_profile_credentials_at(config_path: &Path, profile: &str) -> anyho
 
 /// Check if a credential exists (in the active store or environment), propagating
 /// configuration and unreadable-vault errors instead of hiding them as `false`.
-pub fn check_credential_present(profile: &str, credential_type: &str) -> anyhow::Result<bool> {
-    Ok(get_credential(profile, credential_type)?.is_some())
+pub fn check_credential_present(
+    target: &CredentialTarget,
+    credential_type: &str,
+) -> anyhow::Result<bool> {
+    Ok(get_credential(target, credential_type)?.is_some())
 }
 
 /// Check if a credential exists (in the active store or environment).
-pub fn has_credential(profile: &str, credential_type: &str) -> bool {
-    matches!(get_credential(profile, credential_type), Ok(Some(_)))
+pub fn has_credential(target: &CredentialTarget, credential_type: &str) -> bool {
+    matches!(get_credential(target, credential_type), Ok(Some(_)))
 }
 
 /// Return the list of credential types required for the given profile.

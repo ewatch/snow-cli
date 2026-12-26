@@ -117,8 +117,15 @@ Instead of storing credentials in the OS keychain, you can provide them
 through environment variables for one-off or CI usage:
 
 ```bash
+export SNOW_CLI_INSTANCE='https://mycompany.service-now.com'
 SNOW_CLI_PASSWORD='<password>' snow-cli table list incident --limit 5
 SNOW_CLI_API_TOKEN='<token>' snow-cli table list incident --limit 5
 ```
 
-The keychain is tried first; env vars are used as fallback.
+The credential store is tried first; env vars are used as fallback.
+
+`SNOW_CLI_INSTANCE` names the instance the credentials belong to. They are sent
+only when it matches the profile's instance; otherwise the command fails with
+`CREDENTIAL_INSTANCE_REQUIRED` or `CREDENTIAL_INSTANCE_MISMATCH`. For several
+profiles in one job, use the per-profile forms, for example
+`SNOW_CLI_PROFILE_PROD_INSTANCE` and `SNOW_CLI_PROFILE_PROD_PASSWORD`.

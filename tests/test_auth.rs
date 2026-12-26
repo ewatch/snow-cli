@@ -67,6 +67,7 @@ fn test_auth_status_reports_credentials_present_without_server_check() {
     // No server: without --verify, status must not make a request.
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", "http://127.0.0.1:1", "auth", "status"])
         .assert()
@@ -88,6 +89,7 @@ async fn test_auth_status_verify_succeeds_with_accepted_credentials() {
 
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "auth", "status", "--verify"])
         .assert()
@@ -107,6 +109,7 @@ async fn test_auth_status_verify_fails_on_rejected_credentials() {
 
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "wrong-token")
         .args(["--instance", &server.uri(), "auth", "status", "--verify"])
         .assert()
@@ -127,6 +130,7 @@ fn test_auth_status_verify_fails_on_network_error() {
 
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -170,6 +174,7 @@ auth_method = "browser_session"
 
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_SESSION_COOKIE", "JSESSIONID=abc; glide_user_route=x")
         .args(["--instance", &server.uri(), "auth", "status", "--verify"])
         .assert()
@@ -188,6 +193,7 @@ fn test_auth_status_honours_output_format() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--output", "jsonl", "auth", "status"])
         .assert()
@@ -217,6 +223,7 @@ async fn test_auth_status_verify_reports_identity_build_and_latency() {
         };
         let assert = command
             .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .args(["--instance", &server.uri(), "auth", "status", "--verify"])
             .assert()
@@ -247,6 +254,7 @@ async fn test_auth_status_verify_tolerates_unreadable_build_properties() {
 
     let assert = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .env("PATH", "")
         .args(["--instance", &server.uri(), "auth", "status", "--verify"])
@@ -1044,6 +1052,7 @@ fn test_auth_status_reports_cli_version_credential_store_and_path_skew_warnings(
     let synthetic_path = std::env::join_paths([&dir_a, &dir_b]).unwrap();
     let assert = cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .env("SNOW_CLI_CREDENTIAL_STORE", "file")
         .env("PATH", &synthetic_path)

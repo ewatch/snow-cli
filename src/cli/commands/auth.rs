@@ -146,6 +146,7 @@ async fn handle_login(
     }
 
     let is_tty = std::io::stdin().is_terminal();
+    let target = credentials::CredentialTarget::new(profile_name, profile);
 
     match &profile.auth_method {
         AuthMethod::Basic => {
@@ -154,7 +155,7 @@ async fn handle_login(
                     .to_string()
             })?;
             store_basic_login(
-                profile_name,
+                &target,
                 profile.instance.as_str(),
                 profile.username.as_deref(),
                 &pw,
@@ -181,7 +182,7 @@ async fn handle_login(
             let tok = resolve_secret(token, token_stdin, "API token: ", is_tty, || {
                 "API token required. Use: snow-cli auth login --token <token>".to_string()
             })?;
-            credentials::store_credential(profile_name, "api_token", &tok)?;
+            credentials::store_credential(&target, "api_token", &tok)?;
 
             let result = serde_json::json!({
                 "profile": profile_name,
@@ -233,14 +234,14 @@ async fn handle_login(
                 }
                 .map_err(|error| explain_code_exchange_failure(error, profile_name, app))?;
                 credentials::store_credential(
-                    profile_name,
+                    &target,
                     "oauth_token",
                     &serde_json::to_string(&oauth_token)?,
                 )?;
                 // Defer mutating or deleting client_secret until the token exchange
                 // succeeds so a failed/cancelled login never destroys working secrets.
                 if let Some(secret) = secret.as_deref() {
-                    credentials::store_credential(profile_name, "client_secret", secret)?;
+                    credentials::store_credential(&target, "client_secret", secret)?;
                 } else {
                     // Public PKCE clients should not accidentally reuse a stale secret from an
                     // earlier confidential-client login for the same profile.
@@ -273,7 +274,7 @@ async fn handle_login(
                         .to_string()
                     },
                 )?;
-                credentials::store_credential(profile_name, "client_secret", &secret)?;
+                credentials::store_credential(&target, "client_secret", &secret)?;
 
                 // For password grant, also store the user's password
                 if grant_type == OAuthGrantType::Password {
@@ -283,7 +284,7 @@ async fn handle_login(
                          Use: snow-cli auth login --client-secret <secret> --password <password>"
                                 .to_string()
                         })?;
-                    credentials::store_credential(profile_name, "password", &pw)?;
+                    credentials::store_credential(&target, "password", &pw)?;
                 }
 
                 // Only the secret is stored here; verification fetches a token with it.
@@ -311,7 +312,11 @@ async fn handle_login(
 
             // Browser session tokens are intentionally NOT stored in the keychain.
             // The caller must export the cookie as SNOW_SESSION_COOKIE for future requests.
-            let export_hint = format!("export SNOW_SESSION_COOKIE='{cookie}'");
+            let export_hint = format!(
+                "export SNOW_SESSION_COOKIE='{cookie}' {}='{}'",
+                credentials::INSTANCE_ENV,
+                profile.instance
+            );
 
             let result = serde_json::json!({
                 "status": "ready",
@@ -320,7 +325,7 @@ async fn handle_login(
                 "credential_type": "session_cookie",
                 "stored": false,
                 "export_hint": export_hint,
-                "note": "Browser session tokens are not stored. Set SNOW_SESSION_COOKIE in your environment for future requests.",
+                "note": "Browser session tokens are not stored. Set SNOW_SESSION_COOKIE and SNOW_CLI_INSTANCE in your environment for future requests.",
             });
             output::print_output(&result, output.format)?;
         }
@@ -1056,7 +1061,7 @@ fn explain_oauth_verification_failure(error: anyhow::Error, profile_name: &str) 
 const SDK_OAUTH_CODE_PAGE_ROLE: &str = "sdk_support_admin";
 
 fn store_basic_login(
-    profile_name: &str,
+    target: &credentials::CredentialTarget,
     instance: &str,
     username: Option<&str>,
     password: &str,
@@ -1064,6 +1069,7 @@ fn store_basic_login(
     now_sdk_alias: Option<&str>,
     set_now_sdk_default: bool,
 ) -> anyhow::Result<()> {
+    let profile_name = target.profile_name();
     let username = username.ok_or_else(|| {
         anyhow::anyhow!(
             "Basic auth profile '{}' is missing a username. Use `snow-cli profile edit {} --username <user>` first.",
@@ -1076,7 +1082,7 @@ fn store_basic_login(
     // The now-sdk save is the last step and atomic, so it never needs a
     // rollback; a failure there only restores snow-cli's own credential.
     let write_result = (|| -> anyhow::Result<()> {
-        credentials::store_credential(profile_name, "password", password)?;
+        credentials::store_credential(target, "password", password)?;
 
         if also_now_sdk {
             let alias_name = now_sdk_alias.unwrap_or(profile_name);
@@ -1098,11 +1104,7 @@ fn store_basic_login(
     match write_result {
         Ok(()) => Ok(()),
         Err(error) => {
-            credentials::restore_stored_credential(
-                profile_name,
-                "password",
-                existing_password.as_deref(),
-            )?;
+            credentials::restore_stored_credential(profile_name, "password", existing_password)?;
             Err(error)
         }
     }
@@ -1238,9 +1240,10 @@ async fn handle_status(
         resolved_store.mode.as_str().into(),
     );
 
+    let target = credentials::CredentialTarget::new(profile_name, profile);
     // Browser-session auth is special: credentials are never stored; the env var is checked instead.
     let credentials_present = if profile.auth_method == AuthMethod::BrowserSession {
-        let env_set = crate::auth::browser_session::BrowserSessionAuth::is_env_var_set();
+        let env_set = credentials::env_fallback(&target, "session_cookie")?.is_some();
         result.insert("credential_types".into(), serde_json::json!([]));
         result.insert(
             "session_cookie_env_var".into(),
@@ -1249,14 +1252,14 @@ async fn handle_status(
         result.insert("session_cookie_set".into(), env_set.into());
         result.insert(
             "note".into(),
-            "Browser session tokens are not stored. Set SNOW_SESSION_COOKIE for authenticated requests.".into(),
+            "Browser session tokens are not stored. Set SNOW_SESSION_COOKIE and SNOW_CLI_INSTANCE for authenticated requests.".into(),
         );
         env_set
     } else {
         let cred_types = credentials::credential_types_for_profile(profile);
         let mut present = true;
         for ct in &cred_types {
-            if !credentials::check_credential_present(profile_name, ct)? {
+            if !credentials::check_credential_present(&target, ct)? {
                 present = false;
             }
         }
@@ -1496,10 +1499,11 @@ async fn handle_token(profile_name: &str, reveal: bool) -> anyhow::Result<()> {
             "auth token prints a short-lived token only for OAuth2 profiles; this profile's token is its long-lived credential. Pass --reveal to print it anyway."
         )
     );
+    let target = credentials::CredentialTarget::new(profile_name, profile);
     match &profile.auth_method {
         crate::config::profile::AuthMethod::Basic => {
             let credential =
-                credentials::get_credential(profile_name, "password")?.ok_or_else(|| {
+                credentials::get_credential(&target, "password")?.ok_or_else(|| {
                     let hint = crate::config::vault::missing_credential_hint()
                         .unwrap_or_default();
                     crate::auth::AuthenticationError::new(format!(
@@ -1531,17 +1535,17 @@ async fn handle_token(profile_name: &str, reveal: bool) -> anyhow::Result<()> {
             write_token_stdout(access_token)?;
         }
         crate::config::profile::AuthMethod::BrowserSession => {
-            let credential = credentials::env_fallback(profile_name, "session_cookie")
+            let credential = credentials::env_fallback(&target, "session_cookie")?
                 .ok_or_else(|| {
                     crate::auth::AuthenticationError::new(format!(
-                        "No ServiceNow session cookie found for profile '{profile_name}'. Set SNOW_SESSION_COOKIE in your environment."
+                        "No ServiceNow session cookie found for profile '{profile_name}'. Set SNOW_SESSION_COOKIE and SNOW_CLI_INSTANCE in your environment."
                     ))
                 })?;
             write_token_stdout(&credential)?;
         }
         _ => {
             let primary_cred_type = credentials::credential_type_for_auth(&profile.auth_method);
-            let credential = credentials::get_credential(profile_name, primary_cred_type)?
+            let credential = credentials::get_credential(&target, primary_cred_type)?
                 .ok_or_else(|| {
                     let hint = crate::config::vault::missing_credential_hint()
                         .unwrap_or_default();
@@ -1583,6 +1587,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         }
     }
 

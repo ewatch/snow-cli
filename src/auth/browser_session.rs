@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use http::HeaderMap;
 
 use crate::auth::Authenticator;
+use crate::config::credentials::{self, CredentialTarget};
 use crate::config::profile::{AuthMethod, Profile};
 
 /// Source of the session cookie value.
@@ -11,7 +12,7 @@ enum CookieSource {
     ///
     /// The token is NOT stored in any profile or keychain; users must set the env
     /// var themselves before each CLI session.
-    EnvVar { profile_name: String },
+    EnvVar { target: CredentialTarget },
     /// Directly injected value (for testing).
     #[cfg(test)]
     Direct { cookie_header: String },
@@ -26,6 +27,7 @@ enum CookieSource {
 ///
 /// ```sh
 /// export SNOW_SESSION_COOKIE='JSESSIONID=abc123; glide_user_route=xyz'
+/// export SNOW_CLI_INSTANCE='https://mycompany.service-now.com'
 /// snow-cli table list incident
 /// ```
 ///
@@ -38,10 +40,10 @@ pub struct BrowserSessionAuth {
 }
 
 impl BrowserSessionAuth {
-    pub fn new(profile_name: &str, _profile: &Profile) -> anyhow::Result<Self> {
+    pub fn new(profile_name: &str, profile: &Profile) -> anyhow::Result<Self> {
         Ok(Self {
             cookie_source: CookieSource::EnvVar {
-                profile_name: profile_name.to_string(),
+                target: CredentialTarget::new(profile_name, profile),
             },
         })
     }
@@ -56,30 +58,23 @@ impl BrowserSessionAuth {
 
     fn get_cookie_header(&self) -> anyhow::Result<String> {
         match &self.cookie_source {
-            CookieSource::EnvVar { profile_name } => std::env::var("SNOW_SESSION_COOKIE")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
+            CookieSource::EnvVar { target } => credentials::env_fallback(target, "session_cookie")?
                 .ok_or_else(|| {
+                    let profile_name = target.profile_name();
                     crate::auth::AuthenticationError::new(format!(
                         "No ServiceNow session cookie found for profile '{profile_name}'. \
                          Set the SNOW_SESSION_COOKIE environment variable to the full Cookie \
-                         header value from your authenticated browser session, for example:\n\
+                         header value from your authenticated browser session and \
+                         SNOW_CLI_INSTANCE to that session's instance, for example:\n\
                          \n\
-                         export SNOW_SESSION_COOKIE='JSESSIONID=abc123; glide_user_route=xyz'"
+                         export SNOW_SESSION_COOKIE='JSESSIONID=abc123; glide_user_route=xyz'\n\
+                         export SNOW_CLI_INSTANCE='https://mycompany.service-now.com'"
                     ))
                     .into()
                 }),
             #[cfg(test)]
             CookieSource::Direct { cookie_header } => Ok(cookie_header.clone()),
         }
-    }
-
-    /// Check if the `SNOW_SESSION_COOKIE` environment variable is currently set.
-    pub fn is_env_var_set() -> bool {
-        std::env::var("SNOW_SESSION_COOKIE")
-            .ok()
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
     }
 }
 
@@ -142,7 +137,7 @@ mod tests {
             },
         };
         // A direct empty cookie should fail at the HTTP header parse step, not our validation.
-        // The real env-var path is tested via is_env_var_set().
+        // The env-var path is covered by the CLI tests in tests/test_auth.rs.
         // Just verify the auth type is correct.
         assert_eq!(auth.auth_type(), AuthMethod::BrowserSession);
     }
@@ -151,7 +146,7 @@ mod tests {
     async fn test_authenticate_succeeds_with_env_var() {
         // This test would modify env vars — only safe in single-threaded context,
         // so we use the Direct source for env var behavior testing above.
-        // The EnvVar path is tested via the is_env_var_set helper.
+        // The env-var path is covered by the CLI tests in tests/test_auth.rs.
         let auth = BrowserSessionAuth::new_with_cookie(
             "JSESSIONID=env_session; glide_user_route=env_route".to_string(),
         );

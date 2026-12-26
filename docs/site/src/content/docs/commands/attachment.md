@@ -59,7 +59,7 @@ snow-cli attachment download 2d8b4c33db121010f4d224b5ca96198d
 snow-cli attachment download 2d8b4c33db121010f4d224b5ca96198d --out incident-log.txt
 ```
 
-If `--out` is omitted, the CLI tries to use the original attachment filename. If that is not safe or available, it falls back to `<sys_id>.bin`.
+If `--out` is omitted, the CLI tries to use the original attachment filename. If that is not safe or available, it falls back to `<sys_id>.bin`. An existing file is never replaced without `--out`, and a leading dot becomes `_`, because anyone who can attach files chooses that name.
 
 ## `attachment upload <table> <sys_id> --file <path>`
 
