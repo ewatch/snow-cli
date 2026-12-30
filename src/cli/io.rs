@@ -31,14 +31,20 @@ pub fn read_to_string_limited<R: std::io::Read>(
 /// and drive separators, and a leading dot, so the name can neither leave the
 /// directory nor become a hidden configuration file such as `.envrc`.
 pub fn safe_default_file_name(file_name: &str) -> Option<String> {
-    let base_name = Path::new(file_name).file_name()?.to_str()?.trim();
-    if base_name.is_empty() {
+    // Split by hand: `Path` treats `\\` and `C:` as separators only on Windows,
+    // which would give the same record a different name on each platform.
+    let base_name = file_name
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim();
+    if matches!(base_name, "" | "." | "..") {
         return None;
     }
     let mut sanitized: String = base_name
         .chars()
         .map(|ch| {
-            if ch.is_control() || matches!(ch, '/' | '\\' | ':') {
+            if ch.is_control() || ch == ':' {
                 '_'
             } else {
                 ch
@@ -247,8 +253,11 @@ mod tests {
             ("nested/report.pdf", Some("report.pdf")),
             ("/etc/passwd", Some("passwd")),
             ("C:evil.exe", Some("C_evil.exe")),
+            (r"..\..\secret.txt", Some("secret.txt")),
+            (r"C:\temp\report.pdf", Some("report.pdf")),
             (".envrc", Some("_envrc")),
             ("..", None),
+            (r"nested\..", None),
             ("", None),
         ] {
             assert_eq!(
