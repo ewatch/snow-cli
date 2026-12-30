@@ -33,7 +33,8 @@ async fn move_file_non_json_failure_does_not_echo_script_output() {
         instance = server.uri()
     ));
     let assertion = cargo_bin_cmd!("snow-cli")
-        .env("SNOW_CLI_CONFIG", config)
+        .env("SNOW_CLI_CONFIG", &config)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .env_remove("SNOW_CLI_DEBUG_HTTP_INCLUDE_SENSITIVE")
         .args([
@@ -96,7 +97,8 @@ async fn command_http_errors_do_not_echo_response_bodies() {
         let file = dir.path().join("test.txt");
         std::fs::write(&file, "test attachment").unwrap();
         let mut cmd = cargo_bin_cmd!("snow-cli");
-        cmd.env("SNOW_CLI_CONFIG", config)
+        cmd.env("SNOW_CLI_CONFIG", &config)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .env_remove("SNOW_CLI_DEBUG_HTTP_INCLUDE_SENSITIVE")
             .args(["--instance", &server.uri()]);

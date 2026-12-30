@@ -1,7 +1,7 @@
 //! Instance-bound native session credentials. Only the OS keychain persists secrets.
 use std::sync::{Mutex, OnceLock};
 
-use super::credentials;
+use super::credentials::{self, CredentialTarget};
 use crate::models::secret::Secret;
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
@@ -257,12 +257,16 @@ pub fn load(profile: &str) -> anyhow::Result<NativeSession> {
                 "No native session stored for '{profile}'. Use session login or session attach."
             )
         })?;
-    serde_json::from_str(&secret)
+    serde_json::from_str(secret.secret.expose_secret())
         .map_err(|_| anyhow::anyhow!("Stored native session is invalid; log in or attach again"))
 }
 
 pub fn save(profile: &str, session: &NativeSession) -> anyhow::Result<()> {
-    credentials::store_credential(profile, CREDENTIAL_TYPE, &serde_json::to_string(session)?)
+    credentials::store_credential(
+        &CredentialTarget::self_bound(profile, &session.instance),
+        CREDENTIAL_TYPE,
+        &serde_json::to_string(session)?,
+    )
 }
 
 pub fn forget(profile: &str) -> anyhow::Result<()> {

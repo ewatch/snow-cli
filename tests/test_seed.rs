@@ -71,6 +71,7 @@ async fn seed_apply_tracks_records_and_cleanup_deletes_in_reverse_order() {
 
     let applied = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -98,6 +99,7 @@ async fn seed_apply_tracks_records_and_cleanup_deletes_in_reverse_order() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",

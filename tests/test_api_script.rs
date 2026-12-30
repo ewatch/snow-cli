@@ -48,6 +48,7 @@ async fn test_api_get_json_response() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -77,6 +78,7 @@ async fn test_api_get_with_custom_header() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -115,6 +117,7 @@ async fn test_api_post_with_data() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -146,6 +149,7 @@ async fn test_api_post_from_stdin() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -186,6 +190,7 @@ async fn test_api_post_with_at_file_and_dash_stdin() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -202,6 +207,7 @@ async fn test_api_post_with_at_file_and_dash_stdin() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -238,6 +244,7 @@ async fn test_api_put_with_data() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -272,6 +279,7 @@ async fn test_api_delete() {
     // 204 No Content — the response body is empty, output should still succeed
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -302,6 +310,7 @@ async fn test_api_get_404_returns_error() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -353,6 +362,7 @@ async fn test_api_poll_cicd_preset_succeeds_after_transitions_in_read_only_binar
 
     let assert = cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -411,6 +421,7 @@ async fn test_api_poll_fail_on_prints_final_body_and_exits_1_poll_failed() {
 
     let assert = cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -455,6 +466,7 @@ async fn test_api_poll_timeout_exits_1_poll_timeout() {
 
     let assert = cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -498,6 +510,7 @@ async fn test_api_poll_delayed_terminal_response_past_deadline_exits_1_poll_time
 
     let assert = cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -525,6 +538,7 @@ fn test_api_poll_read_only_blocks_method_override_header() {
 
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -548,6 +562,7 @@ fn test_api_poll_rejects_invalid_options_before_network() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -566,6 +581,7 @@ fn test_api_poll_rejects_invalid_options_before_network() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -583,6 +599,7 @@ fn test_api_poll_rejects_invalid_options_before_network() {
     for flag in ["--interval-secs", "--max-wait-secs"] {
         cargo_bin_cmd!("snow-cli")
             .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .args([
                 "--instance",
@@ -621,6 +638,7 @@ async fn test_api_poll_honors_deadline_when_interval_exceeds_max_wait() {
 
     let assert = cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -702,6 +720,7 @@ async fn test_script_run_with_inline_code() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -763,6 +782,7 @@ async fn test_script_run_with_custom_scope() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -813,6 +833,7 @@ async fn test_script_run_with_form_execution_flags() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -849,6 +870,7 @@ async fn test_script_run_with_custom_endpoint_json_payload() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -902,6 +924,7 @@ async fn test_script_run_from_file() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -948,6 +971,7 @@ async fn test_script_run_from_stdin() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "script", "run"])
         .write_stdin("gs.info('stdin_script')")
@@ -978,6 +1002,7 @@ async fn test_script_run_fails_when_bootstrap_has_no_g_ck() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",

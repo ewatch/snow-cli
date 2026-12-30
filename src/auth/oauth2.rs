@@ -102,7 +102,9 @@ struct TokenSet {
 #[derive(Debug, Clone)]
 enum CredentialSource {
     /// Look up credentials from keychain/env at runtime.
-    Keychain { profile_name: String },
+    Keychain {
+        target: credentials::CredentialTarget,
+    },
     /// Use directly provided credentials (for testing).
     #[cfg(test)]
     Direct {
@@ -174,7 +176,7 @@ impl OAuth2Auth {
             grant_type,
             username: profile.username.clone(),
             credential_source: CredentialSource::Keychain {
-                profile_name: profile_name.to_string(),
+                target: credentials::CredentialTarget::new(profile_name, profile),
             },
             cached_token: Arc::new(RwLock::new(None)),
             refresh_lock: Arc::new(Mutex::new(())),
@@ -280,10 +282,10 @@ impl OAuth2Auth {
         match &self.credential_source {
             #[cfg(test)]
             CredentialSource::Direct { client_secret, .. } => Ok(client_secret.clone()),
-            CredentialSource::Keychain { profile_name } => {
-                let profile = profile_name.clone();
+            CredentialSource::Keychain { target } => {
+                let target = target.clone();
                 tokio::task::spawn_blocking(move || {
-                    credentials::get_credential(&profile, "client_secret")
+                    credentials::get_credential(&target, "client_secret")
                 })
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))?
@@ -294,7 +296,7 @@ impl OAuth2Auth {
     /// Profile name used in user-facing authentication error guidance.
     fn profile_label(&self) -> &str {
         match &self.credential_source {
-            CredentialSource::Keychain { profile_name } => profile_name.as_str(),
+            CredentialSource::Keychain { target } => target.profile_name(),
             #[cfg(test)]
             CredentialSource::Direct { .. } => "<profile>",
         }
@@ -305,7 +307,8 @@ impl OAuth2Auth {
         self.get_client_secret_optional()
             .await?
             .ok_or_else(|| match &self.credential_source {
-                CredentialSource::Keychain { profile_name } => {
+                CredentialSource::Keychain { target } => {
+                    let profile_name = target.profile_name();
                     crate::auth::AuthenticationError::new(format!(
                         "No client_secret found for profile '{profile_name}'. \
                          Run `snow-cli auth login --profile {profile_name} --client-secret <secret>` first."
@@ -335,11 +338,11 @@ impl OAuth2Auth {
                 )
                 .into()),
             },
-            CredentialSource::Keychain { profile_name } => {
-                let profile = profile_name.clone();
-                let lookup_profile = profile.clone();
+            CredentialSource::Keychain { target } => {
+                let profile = target.profile_name();
+                let lookup_target = target.clone();
                 let stored = tokio::task::spawn_blocking(move || {
-                    credentials::get_credential(&lookup_profile, "password")
+                    credentials::get_credential(&lookup_target, "password")
                 })
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))??;
@@ -359,11 +362,11 @@ impl OAuth2Auth {
         match &self.credential_source {
             #[cfg(test)]
             CredentialSource::Direct { oauth_token, .. } => Ok(oauth_token.clone()),
-            CredentialSource::Keychain { profile_name } => {
-                let profile = profile_name.clone();
-                let lookup_profile = profile.clone();
+            CredentialSource::Keychain { target } => {
+                let profile = target.profile_name();
+                let lookup_target = target.clone();
                 let raw = tokio::task::spawn_blocking(move || {
-                    credentials::get_credential(&lookup_profile, "oauth_token")
+                    credentials::get_credential(&lookup_target, "oauth_token")
                 })
                 .await
                 .map_err(|error| anyhow::anyhow!("Credential lookup task failed: {error}"))??;
@@ -384,11 +387,11 @@ impl OAuth2Auth {
     /// Persist an authorization-code OAuth token after refresh.
     async fn store_oauth_token(&self, token: &StoredOAuthToken) -> anyhow::Result<()> {
         match &self.credential_source {
-            CredentialSource::Keychain { profile_name } => {
-                let profile = profile_name.clone();
+            CredentialSource::Keychain { target } => {
+                let target = target.clone();
                 let serialized = serde_json::to_string(token)?;
                 tokio::task::spawn_blocking(move || {
-                    credentials::store_credential(&profile, "oauth_token", &serialized)
+                    credentials::store_credential(&target, "oauth_token", &serialized)
                 })
                 .await
                 .map_err(|error| {
@@ -442,7 +445,7 @@ impl OAuth2Auth {
 
     async fn acquire_refresh_file_lock(&self) -> anyhow::Result<Option<std::fs::File>> {
         let profile_name = match &self.credential_source {
-            CredentialSource::Keychain { profile_name } => profile_name.clone(),
+            CredentialSource::Keychain { target } => target.profile_name().to_string(),
             #[cfg(test)]
             CredentialSource::Direct { .. } => return Ok(None),
         };
@@ -994,6 +997,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
 
         let url = authorization_url(
@@ -1029,6 +1033,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         }
     }
 
@@ -1122,6 +1127,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
 
         assert_eq!(oauth_redirect_host(&profile), "localhost");
@@ -1162,6 +1168,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test", &profile).unwrap();
         assert_eq!(
@@ -1185,6 +1192,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test", &profile).unwrap();
         assert_eq!(
@@ -1208,6 +1216,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test", &profile).unwrap();
         let body = auth.build_token_request_body("my_secret", None);
@@ -1232,6 +1241,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test", &profile).unwrap();
         let body = auth.build_token_request_body("my_secret", Some("p@ss"));
@@ -1256,6 +1266,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test", &profile).unwrap();
         let body = auth.build_refresh_request_body("my_client", Some("my_secret"), "refresh_xyz");
@@ -1280,6 +1291,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test", &profile).unwrap();
         let body = auth.build_refresh_request_body("my_client", None, "refresh_xyz");
@@ -1304,6 +1316,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let result = OAuth2Auth::new("test", &profile);
         assert!(result.is_err());
@@ -1325,6 +1338,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let result = OAuth2Auth::new("test", &profile);
         assert!(result.is_err());
@@ -1346,6 +1360,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         let auth = OAuth2Auth::new("test-profile", &profile).unwrap();
         assert_eq!(auth.grant_type, OAuthGrantType::ClientCredentials);
@@ -1455,6 +1470,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
 
         let token = exchange_authorization_code(
@@ -1509,6 +1525,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
 
         let token = exchange_authorization_code(
@@ -1913,6 +1930,7 @@ mod tests {
             cert_path: None,
             key_path: None,
             sso_login_url: None,
+            require_bound_credentials: false,
         };
         assert!(OAuth2Auth::new("dev", &profile).is_err());
     }

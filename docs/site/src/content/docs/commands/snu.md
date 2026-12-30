@@ -279,6 +279,9 @@ capture, which `snow-cli snu` does not use.
 snow-cli snu screenshot --url 'https://dev12345.service-now.com/*' --out incident.png
 ```
 
+Without `--out`, the file is named by the browser helper, stays in the current
+directory, and never replaces an existing file.
+
 ## `snu attachment-upload`
 
 Upload a file as an attachment using the active browser session.

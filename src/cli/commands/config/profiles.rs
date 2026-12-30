@@ -95,6 +95,7 @@ pub(super) async fn handle_init_with_oauth_options(
         cert_path: None,
         key_path: None,
         sso_login_url: None,
+        require_bound_credentials: true,
     };
 
     let mut config = AppConfig {
@@ -300,6 +301,9 @@ pub(super) async fn handle_set_profile_with_oauth_options(
                 .map(PathBuf::from)
                 .or_else(|| existing.key_path.clone()),
             sso_login_url: sso_login_url.or_else(|| existing.sso_login_url.clone()),
+            // Clearing only reaches the active credential store, so a secret
+            // left in another one must not follow the profile to a new origin.
+            require_bound_credentials: existing.require_bound_credentials || origin_changed,
         };
         (updated, origin_changed || auth_changed)
     } else {
@@ -325,6 +329,7 @@ pub(super) async fn handle_set_profile_with_oauth_options(
             cert_path: cert_path.map(PathBuf::from),
             key_path: key_path.map(PathBuf::from),
             sso_login_url,
+            require_bound_credentials: true,
         };
         (created, false)
     };

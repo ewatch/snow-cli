@@ -24,6 +24,55 @@ pub fn read_to_string_limited<R: std::io::Read>(
     Ok(buf)
 }
 
+/// Turn a file name chosen by a remote party into a safe name in the current
+/// directory, or `None` if nothing usable is left.
+///
+/// Keeps only the last path component, and replaces control characters, path
+/// and drive separators, and a leading dot, so the name can neither leave the
+/// directory nor become a hidden configuration file such as `.envrc`.
+pub fn safe_default_file_name(file_name: &str) -> Option<String> {
+    // Split by hand: `Path` treats `\\` and `C:` as separators only on Windows,
+    // which would give the same record a different name on each platform.
+    let base_name = file_name
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim();
+    if matches!(base_name, "" | "." | "..") {
+        return None;
+    }
+    let mut sanitized: String = base_name
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ch == ':' {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    if sanitized.starts_with('.') {
+        sanitized.replace_range(..1, "_");
+    }
+    Some(sanitized)
+}
+
+/// Create a file whose name the user did not choose, refusing to replace an
+/// existing file or follow a symlink.
+pub fn create_new_output_file(path: &Path) -> anyhow::Result<std::fs::File> {
+    std::fs::File::create_new(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            ValidationError::new(format!(
+                "'{}' already exists and was not overwritten. Pass --out <path> to choose the output file.",
+                path.display()
+            ))
+            .into()
+        } else {
+            anyhow::anyhow!("Failed to create output file '{}': {error}", path.display())
+        }
+    })
+}
+
 /// Remove leading byte-order marks from piped text.
 ///
 /// Windows PowerShell 5.1 prefixes piped native-command input with U+FEFF
@@ -195,6 +244,28 @@ mod tests {
             read_to_string_limited(std::io::Cursor::new(b"abc"), 5, "stdin").unwrap(),
             "abc"
         );
+    }
+
+    #[test]
+    fn safe_default_file_name_stays_visible_and_in_the_directory() {
+        for (input, expected) in [
+            ("../../secret.txt", Some("secret.txt")),
+            ("nested/report.pdf", Some("report.pdf")),
+            ("/etc/passwd", Some("passwd")),
+            ("C:evil.exe", Some("C_evil.exe")),
+            (r"..\..\secret.txt", Some("secret.txt")),
+            (r"C:\temp\report.pdf", Some("report.pdf")),
+            (".envrc", Some("_envrc")),
+            ("..", None),
+            (r"nested\..", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                safe_default_file_name(input).as_deref(),
+                expected,
+                "{input:?}"
+            );
+        }
     }
 
     #[test]

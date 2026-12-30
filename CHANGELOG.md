@@ -7,6 +7,17 @@ and this project follows semantic versioning conventions while it is pre-1.0.
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking — credentials are only sent to the instance they belong to.** Previously a profile pointed at another host could receive credentials meant for the original one, including through `snow-cli-ro`.
+  - **Environment credentials now need `SNOW_CLI_INSTANCE`.** `SNOW_CLI_PASSWORD`, `SNOW_CLI_API_TOKEN`, `SNOW_CLI_CLIENT_SECRET`, `SNOW_CLI_OAUTH_TOKEN`, `SNOW_SESSION_COOKIE`, and their `SNOW_CLI_PROFILE_<PROFILE>_*` forms are used only when `SNOW_CLI_INSTANCE` (or `SNOW_CLI_PROFILE_<PROFILE>_INSTANCE`, which wins) names the profile's instance. **Action:** add the variable to CI jobs that pass credentials through the environment; without it they fail with `CREDENTIAL_INSTANCE_REQUIRED`.
+  - **Stored credentials record the instance they were saved for**, and are refused with `CREDENTIAL_INSTANCE_MISMATCH` for any other. Existing logins of existing profiles keep working; a profile that is newly created or pointed at another instance needs a login saved for that instance. This covers a second config file sharing `~/.servicenow`, a store left uncleared because `SNOW_CLI_CREDENTIAL_STORE` was overridden, and a hand-edited `instance`.
+- `attachment download` and `snu screenshot` without `--out` no longer overwrite existing files, follow symlinks, or create hidden files such as `.envrc`; `snu screenshot` also no longer writes outside the current directory. The file name comes from the server or browser helper. Pass `--out` to replace a file.
+
+### Fixed
+
+- `snu broker stop`, `status`, and `clear` now work against a broker started by another snow-cli version. After an upgrade, `snu` commands asked for `snu broker stop`, which failed with the same version mismatch until the old process was killed. `snu broker clear` also no longer reports success when a running broker rejects it.
+
 ## [0.14.0] - 2026-12-04
 
 ### Security

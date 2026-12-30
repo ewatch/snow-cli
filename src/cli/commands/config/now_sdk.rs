@@ -3,7 +3,7 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(super) struct ProfileCredentialSnapshot {
     config: Option<Profile>,
-    password: Option<String>,
+    password: Option<credentials::StoredCredential>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -106,11 +106,15 @@ pub(super) async fn handle_import_now_sdk(
                     cert_path: None,
                     key_path: None,
                     sso_login_url: None,
+                    require_bound_credentials: true,
                 },
             );
             credentials::store_credential_at(
                 config_path,
-                &imported.alias,
+                &credentials::CredentialTarget::new(
+                    &imported.alias,
+                    &config.profiles[&imported.alias],
+                ),
                 "password",
                 imported.password.expose_secret(),
             )?;
@@ -187,7 +191,12 @@ pub(super) async fn handle_export_now_sdk(
             profile_name,
         )
     })?;
-    let password = credentials::get_credential_at(config_path, &profile_name, "password")?.ok_or_else(|| {
+    let password = credentials::get_credential_at(
+        config_path,
+        &credentials::CredentialTarget::new(&profile_name, profile),
+        "password",
+    )?
+    .ok_or_else(|| {
         anyhow::anyhow!(
             "No password stored for profile '{}'. Run `snow-cli auth login --profile {}` first.",
             profile_name,
@@ -305,7 +314,7 @@ pub(super) fn restore_profiles_after_failed_import(
             config_path,
             profile_name,
             "password",
-            snapshot.password.as_deref(),
+            snapshot.password.clone(),
         )?;
     }
 

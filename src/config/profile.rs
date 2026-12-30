@@ -94,6 +94,15 @@ pub struct Profile {
     /// Kept for backward compatibility but not required.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sso_login_url: Option<String>,
+
+    /// Refuse stored credentials that do not record the instance they were
+    /// saved for.
+    ///
+    /// Set whenever snow-cli creates a profile or points it at another origin.
+    /// Older profiles omit it and keep accepting credentials saved before
+    /// origins were recorded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_bound_credentials: bool,
 }
 
 /// Supported authentication methods.
@@ -594,6 +603,7 @@ mod tests {
                 cert_path: None,
                 key_path: None,
                 sso_login_url: None,
+                require_bound_credentials: false,
             },
         );
 
@@ -628,6 +638,7 @@ mod tests {
                 cert_path: None,
                 key_path: None,
                 sso_login_url: None,
+                require_bound_credentials: false,
             },
         );
         config.profiles.insert(
@@ -645,6 +656,7 @@ mod tests {
                 cert_path: None,
                 key_path: None,
                 sso_login_url: None,
+                require_bound_credentials: false,
             },
         );
 
@@ -697,6 +709,7 @@ mod tests {
                 cert_path: None,
                 key_path: None,
                 sso_login_url: None,
+                require_bound_credentials: false,
             },
         );
 
@@ -725,6 +738,7 @@ mod tests {
                 cert_path: None,
                 key_path: None,
                 sso_login_url: None,
+                require_bound_credentials: false,
             },
         );
 
@@ -756,6 +770,7 @@ mod tests {
                 cert_path: None,
                 key_path: None,
                 sso_login_url: None,
+                require_bound_credentials: false,
             },
         );
 

@@ -28,7 +28,7 @@ Logs may precede the final JSON error when verbosity is requested.
 | Class | Representative codes | Exit |
 |---|---|---|
 | `validation` | `VALIDATION_ERROR`, `INVALID_JSON` | 2 |
-| `config` | `CONFIG_NOT_FOUND`, `CONFIG_INVALID`, `PROFILE_NOT_FOUND`, `INVALID_INSTANCE` | 2 |
+| `config` | `CONFIG_NOT_FOUND`, `CONFIG_INVALID`, `PROFILE_NOT_FOUND`, `INVALID_INSTANCE`, `CREDENTIAL_INSTANCE_MISMATCH`, `CREDENTIAL_INSTANCE_REQUIRED` | 2 |
 | `auth` | `AUTH_FAILED` (local credential acquisition); existing auth codes retained | 3 |
 | `policy` | `POLICY_DENIED` and existing policy codes | 7 |
 | `api` | `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `ACL_DENIED`, `INVALID_TABLE`, `RATE_LIMITED`, `SERVER_ERROR`, `UNKNOWN_ERROR` | 5 |

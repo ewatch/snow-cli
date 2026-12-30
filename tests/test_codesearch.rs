@@ -57,6 +57,7 @@ async fn test_codesearch_basic() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -96,6 +97,7 @@ async fn test_codesearch_with_table_filter() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -134,6 +136,7 @@ async fn test_codesearch_with_custom_limit() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -165,6 +168,7 @@ async fn test_codesearch_empty_result() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -203,6 +207,7 @@ async fn test_codesearch_previews_long_match_text_with_preview_flag() {
         let mut command = cargo_bin_cmd!("snow-cli");
         command
             .env("SNOW_CLI_CONFIG", &config_path)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
             .env("SNOW_CLI_API_TOKEN", "test-api-token")
             .args([
                 "--instance",
@@ -251,6 +256,7 @@ async fn test_codesearch_preview_keeps_stable_envelope_without_truncation() {
     let (_dir, config_path) = api_key_config(&server.uri());
     let output = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -297,6 +303,7 @@ async fn test_codesearch_explicit_json_is_lossless_without_full_or_preview() {
     let (_dir, config_path) = api_key_config(&server.uri());
     let output = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--output",
@@ -324,6 +331,7 @@ async fn test_codesearch_preview_rejects_csv_output() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--output",
@@ -361,6 +369,7 @@ async fn test_codesearch_csv_output() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--output",
@@ -391,6 +400,7 @@ async fn test_codesearch_server_error() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "codesearch", "search", "test"])
         .assert()
@@ -416,6 +426,7 @@ async fn test_codesearch_non_standard_response() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "codesearch", "search", "test"])
         .assert()
@@ -451,6 +462,7 @@ async fn test_codesearch_with_scope_filter() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -493,6 +505,7 @@ async fn test_codesearch_with_global_scope_filter() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -523,6 +536,7 @@ async fn test_codesearch_current_scope_uses_session_scope() {
     let (_dir, config_path) = api_key_config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -555,6 +569,7 @@ async fn test_codesearch_grouped_response_omits_empty_tables_and_keeps_count() {
     let (_dir, config_path) = api_key_config(&server.uri());
     let output = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -595,6 +610,7 @@ async fn test_codesearch_grouped_preview_paths_match_filtered_output() {
     let (_dir, config_path) = api_key_config(&server.uri());
     let output = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -637,6 +653,7 @@ async fn test_codesearch_grouped_csv_flattens_hits() {
     let (_dir, config_path) = api_key_config(&server.uri());
     cargo_bin_cmd!("snow-cli-ro")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--output",

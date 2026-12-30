@@ -51,6 +51,7 @@ async fn inline_query_and_variables_emit_only_graphql_data() {
     let (_directory, config_path) = api_key_config(&server.uri());
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -92,6 +93,7 @@ async fn query_file_is_posted_with_default_empty_variables() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "graphql", "--query-file"])
         .arg(&query_path)
@@ -119,6 +121,7 @@ async fn query_can_be_read_from_stdin() {
     let (_directory, config_path) = api_key_config(&server.uri());
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "graphql"])
         .write_stdin("{ user { name } }")
@@ -140,6 +143,7 @@ async fn malformed_variables_are_rejected_without_a_request() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",
@@ -170,6 +174,7 @@ async fn absent_document_is_rejected_without_a_request() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args(["--instance", &server.uri(), "graphql"])
         .write_stdin("")
@@ -201,6 +206,7 @@ async fn graphql_errors_are_structured_and_raw_envelope_is_suppressed() {
 
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config_path)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config_path))
         .env("SNOW_CLI_API_TOKEN", "test-api-token")
         .args([
             "--instance",

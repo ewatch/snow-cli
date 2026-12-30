@@ -795,21 +795,30 @@ impl BrokerBridge {
         })
     }
 
+    /// Connect to a running broker of any version, for lifecycle commands.
+    ///
+    /// `broker stop` is how a user replaces a broker left over from another
+    /// snow-cli version, so a version mismatch must not block it.
     pub async fn connect_existing() -> anyhow::Result<Self> {
+        Self::try_connect_existing()
+            .await?
+            .map_err(ConnectOnceError::into_anyhow)
+    }
+
+    async fn try_connect_existing() -> anyhow::Result<Result<Self, ConnectOnceError>> {
         let endpoint = broker_endpoint()?;
         let auth_token = match &endpoint {
             BrokerEndpoint::Tcp(_) => Some(load_or_create_ipc_token()?),
             #[cfg(unix)]
             BrokerEndpoint::Unix(_) => None,
         };
-        connect_once(&endpoint, auth_token.as_ref())
+        Ok(ping_broker(&endpoint, auth_token.as_ref())
             .await
-            .map_err(ConnectOnceError::into_anyhow)?;
-        Ok(Self {
-            endpoint,
-            auth_token,
-            encountered_startup: false,
-        })
+            .map(|_version| Self {
+                endpoint,
+                auth_token,
+                encountered_startup: false,
+            }))
     }
 
     /// Whether connecting encountered broker startup (either spawning the
@@ -1087,9 +1096,12 @@ pub async fn stop_broker() -> anyhow::Result<()> {
 /// persisted session cache file when no broker is currently running.
 pub async fn clear_broker_sessions(origin: Option<String>) -> anyhow::Result<Vec<String>> {
     broker_endpoint()?;
-    match BrokerBridge::connect_existing().await {
+    match BrokerBridge::try_connect_existing().await? {
         Ok(bridge) => bridge.clear_sessions(origin).await,
-        Err(_) => clear_persisted_sessions(origin.as_deref()),
+        Err(ConnectOnceError::NotRunning(_)) => clear_persisted_sessions(origin.as_deref()),
+        // A live broker still holds the sessions and would write them back, so
+        // clearing only the file must not look like success.
+        Err(ConnectOnceError::Fatal(error)) => Err(error),
     }
 }
 
@@ -2174,6 +2186,22 @@ async fn connect_once(
     endpoint: &BrokerEndpoint,
     auth_token: Option<&Secret>,
 ) -> Result<(), ConnectOnceError> {
+    if let Some(running_version) = ping_broker(endpoint, auth_token).await?
+        && running_version != env!("CARGO_PKG_VERSION")
+    {
+        return Err(ConnectOnceError::Fatal(anyhow!(
+            "SN-Utils broker version mismatch (running {running_version}, CLI is {}); run `snow-cli snu broker stop`, then retry to start a matching broker",
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
+    Ok(())
+}
+
+/// Ping the broker and return the version it reports, if any.
+async fn ping_broker(
+    endpoint: &BrokerEndpoint,
+    auth_token: Option<&Secret>,
+) -> Result<Option<String>, ConnectOnceError> {
     let envelope = BrokerEnvelope {
         auth_token: auth_token.map(|secret| secret.expose_secret().to_string()),
         request: BrokerRequest::Ping,
@@ -2191,15 +2219,7 @@ async fn connect_once(
             .unwrap_or_else(|| "SN-Utils broker rejected ping".to_string());
         return Err(ConnectOnceError::Fatal(anyhow!(detail)));
     }
-    if let Some(ref running_version) = response.version
-        && running_version != env!("CARGO_PKG_VERSION")
-    {
-        return Err(ConnectOnceError::Fatal(anyhow!(
-            "SN-Utils broker version mismatch (running {running_version}, CLI is {}); run `snow-cli snu broker stop` to restart it",
-            env!("CARGO_PKG_VERSION")
-        )));
-    }
-    Ok(())
+    Ok(response.version)
 }
 
 async fn acquire_broker_start_lock() -> anyhow::Result<Option<std::fs::File>> {

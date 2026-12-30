@@ -51,6 +51,7 @@ async fn import_ready_does_not_overwrite_artifacts_when_schema_is_unavailable() 
     std::fs::write(&file, "original artifact").unwrap();
     cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
         .env("SNOW_CLI_API_TOKEN", "test-token")
         .args([
             "--instance",
@@ -104,6 +105,7 @@ async fn import_validation_errors_are_itemized_without_record_values_or_writes()
     .unwrap();
     let result = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
         .env("SNOW_CLI_API_TOKEN", "test-token")
         .args([
             "--instance",
@@ -180,6 +182,7 @@ async fn import_ready_export_round_trips_without_changing_archival_export() {
         };
         command
             .env("SNOW_CLI_CONFIG", &config)
+            .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
             .env("SNOW_CLI_API_TOKEN", "test-token")
             .args([
                 "--instance",
@@ -213,6 +216,7 @@ async fn import_ready_export_round_trips_without_changing_archival_export() {
     }
     let result = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
         .env("SNOW_CLI_API_TOKEN", "test-token")
         .args([
             "--instance",
@@ -232,6 +236,7 @@ async fn import_ready_export_round_trips_without_changing_archival_export() {
     assert_eq!(report["validation"]["ready"], true);
     let archival = cargo_bin_cmd!("snow-cli")
         .env("SNOW_CLI_CONFIG", &config)
+        .env("SNOW_CLI_INSTANCE", common::config_instance(&config))
         .env("SNOW_CLI_API_TOKEN", "test-token")
         .args(["--instance", &server.uri(), "data", "export", "incident"])
         .assert()

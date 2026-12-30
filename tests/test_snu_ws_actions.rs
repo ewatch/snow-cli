@@ -740,3 +740,123 @@ async fn snu_check_connection_verify_waits_for_helper_reconnect_on_cold_start() 
     assert_eq!(stdout["browser_connected"], true);
     assert_eq!(stdout["token_valid"], true);
 }
+
+/// Serve one broker response per request until `last_kind` was answered.
+fn run_with_broker(
+    args: &[&str],
+    dir: &std::path::Path,
+    last_kind: &'static str,
+    respond: impl Fn(&Value) -> Value + Send + 'static,
+) -> (Output, Vec<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel();
+    // Detached on purpose: a command that gives up early never sends
+    // `last_kind`, and the assertions then report what it did send.
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let kind = request["kind"].as_str().unwrap().to_string();
+            tx.send(kind.clone()).unwrap();
+            writeln!(stream, "{}", respond(&request)).unwrap();
+            if kind == last_kind {
+                break;
+            }
+        }
+    });
+    let output = cargo_bin_cmd!("snow-cli")
+        .current_dir(dir)
+        .env("SNOW_CLI_SNU_BROKER_ADDR", addr.to_string())
+        .env("SNOW_CLI_CONFIG", dir.join("config.toml"))
+        .args(args)
+        .output()
+        .unwrap();
+    (output, rx.try_iter().collect())
+}
+
+#[test]
+fn broker_lifecycle_commands_work_against_a_broker_of_another_version() {
+    fn old_broker(request: &Value) -> Value {
+        match request["kind"].as_str().unwrap() {
+            "ping" => json!({ "ok": true, "version": "0.0.1" }),
+            "clear_sessions" => json!({ "ok": true, "cleared": ["https://dev.service-now.com"] }),
+            _ => json!({ "ok": true }),
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (output, kinds) =
+        run_with_broker(&["snu", "broker", "stop"], dir.path(), "stop", old_broker);
+    assert_eq!(successful_json(output)["stopped"], true);
+    assert_eq!(kinds, ["ping", "stop"]);
+
+    let (output, kinds) = run_with_broker(
+        &["snu", "broker", "clear"],
+        dir.path(),
+        "clear_sessions",
+        old_broker,
+    );
+    assert_eq!(successful_json(output)["cleared_count"], 1);
+    assert_eq!(kinds, ["ping", "clear_sessions"]);
+
+    // Everything else still refuses to talk to a mismatched broker.
+    let (output, kinds) = run_with_broker(
+        &["snu", "query", "incident"],
+        dir.path(),
+        "never",
+        old_broker,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("version mismatch"));
+    assert_eq!(kinds, ["ping"]);
+}
+
+#[test]
+fn broker_clear_fails_when_a_live_broker_rejects_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (output, _) = run_with_broker(
+        &["snu", "broker", "clear"],
+        dir.path(),
+        "never",
+        |_| json!({ "ok": false, "error": "invalid or missing authentication token" }),
+    );
+    assert!(!output.status.success());
+}
+
+#[test]
+fn screenshot_without_out_stays_in_the_directory_and_never_overwrites() {
+    fn hostile_helper(request: &Value) -> Value {
+        let mut response = fake_broker_response(request);
+        if request["kind"] == "send_action" {
+            response["message"]["fileName"] = json!("../escaped.png");
+        }
+        response
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    let args = [
+        "snu",
+        "screenshot",
+        "--url",
+        "https://dev.service-now.com/*",
+    ];
+
+    let (output, _) = run_with_broker(&args, &dir, "send_action", hostile_helper);
+    assert_eq!(successful_json(output)["file"], "escaped.png");
+    assert!(!root.path().join("escaped.png").exists());
+
+    std::fs::write(dir.join("escaped.png"), "mine").unwrap();
+    let (output, _) = run_with_broker(&args, &dir, "send_action", hostile_helper);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("escaped.png")).unwrap(),
+        "mine"
+    );
+}

@@ -191,6 +191,7 @@ Then provide the cookie at runtime via the `SNOW_SESSION_COOKIE` environment var
 
 ```bash
 export SNOW_SESSION_COOKIE='JSESSIONID=...; glide_user_route=...'
+export SNOW_CLI_INSTANCE='https://dev.service-now.com'
 snow-cli table list incident --limit 10 --profile sso-dev
 ```
 

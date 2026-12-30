@@ -27,6 +27,7 @@ Verbose logs may precede the final JSON error on stderr.
 Runtime classes are `validation`, `config`, `auth`, `policy`, `api`, `transport`,
 `io`, `command`, and `internal`. Common codes include `VALIDATION_ERROR`,
 `INVALID_JSON`, `CONFIG_INVALID`, `PROFILE_NOT_FOUND`, `INVALID_INSTANCE`,
+`CREDENTIAL_INSTANCE_MISMATCH`, `CREDENTIAL_INSTANCE_REQUIRED`,
 `AUTH_FAILED`, `REQUEST_TIMEOUT`, `CONNECTION_FAILED`, and `INVALID_RESPONSE`.
 HTTP codes such as `INVALID_TABLE`, `RECORD_NOT_FOUND`, `ACL_DENIED`, and
 `RATE_LIMITED` retain their existing meanings. HTTP 401 exits 5; local credential

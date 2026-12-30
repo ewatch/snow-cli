@@ -104,7 +104,7 @@ pub async fn handle(
             let meta_path = format!("/api/now/attachment/{sys_id}");
             let metadata: AttachmentSingleResponse = client.get_json(&meta_path).await?;
 
-            let destination = resolve_download_path(&metadata.result, out_path);
+            let destination = DownloadTarget::new(&metadata.result, out_path);
             let download_path = if metadata.result.download_link.is_empty() {
                 format!("/api/now/attachment/{sys_id}/file")
             } else {
@@ -117,7 +117,7 @@ pub async fn handle(
                 &format!(
                     "Downloaded attachment {} to {}",
                     metadata.result.file_name,
-                    destination.display()
+                    destination.path().display()
                 ),
                 format,
             )?;
@@ -181,47 +181,46 @@ pub async fn handle(
     }
 }
 
-fn resolve_download_path(record: &AttachmentRecord, output: Option<String>) -> PathBuf {
-    if let Some(path) = output {
-        return PathBuf::from(path);
-    }
-    if let Some(file_name) = safe_default_download_file_name(&record.file_name) {
-        return PathBuf::from(file_name);
-    }
-    PathBuf::from(format!("{}.bin", record.sys_id))
+/// Where a download is written, and whether it may replace an existing file.
+enum DownloadTarget {
+    /// `--out`: the user chose the path, so an existing file is replaced.
+    Chosen(PathBuf),
+    /// Named by the attachment, which anyone who can attach files controls.
+    Default(PathBuf),
 }
 
-fn safe_default_download_file_name(file_name: &str) -> Option<String> {
-    let base_name = Path::new(file_name).file_name()?.to_str()?.trim();
-    if base_name.is_empty() || base_name == "." || base_name == ".." {
-        return None;
+impl DownloadTarget {
+    fn new(record: &AttachmentRecord, output: Option<String>) -> Self {
+        match output {
+            Some(path) => Self::Chosen(PathBuf::from(path)),
+            None => Self::Default(PathBuf::from(
+                crate::cli::io::safe_default_file_name(&record.file_name)
+                    .unwrap_or_else(|| format!("{}.bin", record.sys_id)),
+            )),
+        }
     }
 
-    let sanitized = base_name
-        .chars()
-        .map(|ch| {
-            if ch.is_control() || ch == '/' || ch == '\\' {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect::<String>();
+    fn path(&self) -> &Path {
+        match self {
+            Self::Chosen(path) | Self::Default(path) => path,
+        }
+    }
 
-    if sanitized.is_empty() {
-        None
-    } else {
-        Some(sanitized)
+    fn create(&self) -> anyhow::Result<std::fs::File> {
+        match self {
+            Self::Chosen(path) => std::fs::File::create(path).map_err(|error| {
+                anyhow::anyhow!("Failed to create output file '{}': {error}", path.display())
+            }),
+            Self::Default(path) => crate::cli::io::create_new_output_file(path),
+        }
     }
 }
 
 async fn download_attachment_file(
     client: &mut crate::client::SnowClient,
     path: &str,
-    destination: &Path,
+    destination: &DownloadTarget,
 ) -> anyhow::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
     let mut response = client.download_attachment(path).await?;
 
     let status = response.status();
@@ -235,13 +234,21 @@ async fn download_attachment_file(
         .into());
     }
 
-    let mut file = tokio::fs::File::create(destination).await.map_err(|e| {
-        anyhow::anyhow!(
-            "Failed to create output file '{}': {}",
-            destination.display(),
-            e
-        )
-    })?;
+    let mut file = tokio::fs::File::from_std(destination.create()?);
+    let result = write_attachment_body(&mut response, &mut file).await;
+    if result.is_err() && matches!(destination, DownloadTarget::Default(_)) {
+        // This call created the file; a leftover partial one would block a retry.
+        drop(file);
+        let _ = std::fs::remove_file(destination.path());
+    }
+    result
+}
+
+async fn write_attachment_body(
+    response: &mut crate::client::ClientResponse,
+    file: &mut tokio::fs::File,
+) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
 
     let total = response.content_length();
     let mut downloaded: u64 = 0;
@@ -268,22 +275,4 @@ async fn download_attachment_file(
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn safe_default_download_file_name_uses_basename() {
-        assert_eq!(
-            safe_default_download_file_name("../../secret.txt"),
-            Some("secret.txt".to_string())
-        );
-        assert_eq!(
-            safe_default_download_file_name("nested/report.pdf"),
-            Some("report.pdf".to_string())
-        );
-        assert_eq!(safe_default_download_file_name(".."), None);
-    }
 }
